@@ -81,6 +81,27 @@ strict. Successfully converted batches can be cached and compacted when their
 metadata/extensions/full-document flags agree; ordinary reads never rewrite files.
 Unknown or damaged formats still require source reparse.
 
+## Table continuation relationships
+
+For a top-level table, `continues_prev=True` refers to the nearest preceding
+top-level table in reading order, which must be on the immediately preceding
+physical page (`previous.page_idx + 1 == current.page_idx`). Other block types
+do not change this predecessor. Same-page tables, missing pages and interleaved
+relationships that cannot be expressed by this boolean remain separate fragments.
+PDF structure identities establish a continuation only when they select this same
+predecessor; source associations are retained even when no continuation is marked.
+
+The marker confirms a relationship, not guaranteed content merging. Reading
+renderers consume it without repeating caption, footnote-count or physical-width
+heuristics, but retain HTML, grid, span and annotation-anchor safety checks. An
+unsafe merge preserves the fragments. Full/page-oriented output and Structured
+Content retain their existing physical representation.
+
+The public `merge_table_content()` function accepts arbitrary pairs and still
+checks their relationship, even if the second table carries `continues_prev=True`.
+No schema fields or versions change. Previously stored incorrect markers cannot
+reliably recover their intended target; regenerate them from Model JSON or the source.
+
 ## Optional source properties (DocVortex 0.2.5)
 
 `metadata.document` optionally carries a typed `DocumentProperties` object. Its descriptive,
@@ -116,12 +137,15 @@ Native PDF analysis adds `extensions.docvortex_layout` and deterministic
 postprocessing preserves it in Middle JSON and result bundles:
 
 ```json
-{"docvortex_layout":{"version":1,"pages":[{"page_idx":0,"width_pt":595.28,"height_pt":841.89}]}}
+{"docvortex_layout":{"version":1,"pages":[{"page_idx":0,"width_pt":595,"height_pt":842}]}}
 ```
 
 `page_idx` is the original zero-based source index, including for page selections.
-Dimensions are finite positive PDF points (72 points per inch), in the same
-visible-page orientation as normalized block bboxes. Page rotation is already
+Dimensions are positive integers in PDF points (72 points per inch), in the same
+visible-page orientation as normalized block bboxes. Round each dimension to the
+nearest point, with ties rounded up (342.5 pt becomes 343). Model and Middle JSON
+apply the same rule when loading older v1 layout records with fractional dimensions.
+A page whose width or height rounds to zero has no layout entry. Page rotation is already
 accounted for; consumers must not rotate these coordinates again. Blank pages
 also have geometry. Producers should provide an entry for each result page.
 Duplicate indices, unsupported extension versions, and missing/invalid dimensions

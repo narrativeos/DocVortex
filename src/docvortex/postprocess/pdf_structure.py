@@ -52,11 +52,13 @@ def process_structure_blocks(page_model_list: list[dict], *, use_bbox: bool) -> 
     trusted = [finalize_structure_block(block, index) for index, block in enumerate(page_model_list) if STRUCTURE_KEY in block]
     visuals = {block[STRUCTURE_KEY]["node_id"]: block for block in trusted if block["type"] in {"image", "table", "code"}}
     for block in trusted:
-        parent = visuals.get(block[STRUCTURE_KEY].get("visual_parent"))
+        marker = block[STRUCTURE_KEY]
+        parent_id = marker.get("visual_parent") or marker.get("inferred_visual_parent")
+        parent = visuals.get(parent_id)
         if parent is not None:
             parent["content"].append(block)
         else:
-            if block[STRUCTURE_KEY].get("visual_parent"):
+            if parent_id:
                 block["type"] = "text"
             output.append(block)
     return output
@@ -65,6 +67,7 @@ def process_structure_blocks(page_model_list: list[dict], *, use_bbox: bool) -> 
 def finish_structure_pages(pages: list[dict], extension: dict | None) -> None:
     """按源节点身份标记跨页续接，并记录后处理完成后的块路径。"""
     previous: dict[tuple[str, str], tuple[int, dict]] = {}
+    previous_table: dict | None = None
     links: dict[str, list[dict]] = {}
 
     def visit(block, page_index, path):
@@ -73,13 +76,18 @@ def finish_structure_pages(pages: list[dict], extension: dict | None) -> None:
         if marker:
             identity = marker["node_id"]
             links.setdefault(identity, []).append({"page_idx": page_index, "block_path": path})
+            components = marker.get("component_node_ids", ())
+            if component := marker.get("component_node_id"):
+                components = (*components, component)
+            for component in components:
+                links.setdefault(component, []).append({"page_idx": page_index, "block_path": path})
             kind = block["type"]
             if kind in {"text", "ref_text", "list", "table"}:
                 block.pop("continues_prev", None)
                 if len(path) == 1:
                     key = marker.get("logical_id", identity), kind
                     prior = previous.get(key)
-                    if prior is not None and prior[0] + 1 == page_index:
+                    if prior is not None and prior[0] + 1 == page_index and (kind != "table" or prior[1] is previous_table):
                         block["continues_prev"] = True
                     previous[key] = page_index, block
         content = block.get("content")
@@ -91,6 +99,9 @@ def finish_structure_pages(pages: list[dict], extension: dict | None) -> None:
     for page in pages:
         for index, block in enumerate(page["blocks"]):
             visit(block, page["page_idx"], [index])
+            # bool 只能指向最近的顶层表格；普通表格也占据前驱位置，嵌套表格不参与。
+            if block["type"] == "table":
+                previous_table = block
     if extension is not None:
         extension["blocks"] = links
 

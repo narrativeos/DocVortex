@@ -41,6 +41,12 @@ def _classify_paragraph_titles_in_lane(
 
     lane_width = max(0.1, lane.right - lane.left)
     rows = lane.lines
+    nominal_sizes = [
+        line.native_typographic_scale
+        for line, box in rows
+        if line.native_typographic_scale and box[2] - box[0] >= 0.8 * lane_width
+    ]
+    body_size = statistics.median(nominal_sizes) if len(nominal_sizes) >= 3 else None
     selected_indices: set[int] = set()
     front_matter_boundary = _infer_front_matter_boundary(
         lane,
@@ -248,6 +254,17 @@ def _classify_paragraph_titles_in_lane(
             continue
         if not weight_emphasized and _is_full_width_sentence_body_run(rows, index, lane_width, profile):
             continue
+        full_width_prose = False
+        if width_ratio >= 0.88 and not (weight_emphasized or style_differs or compact_local_transition):
+            same_body_size = (
+                body_size and line.native_typographic_scale and abs(line.native_typographic_scale / body_size - 1) < 0.03
+            )
+            follows_in_column = index + 1 < len(rows) and (
+                rows[index + 1][0].starts_lowercase and abs(rows[index + 1][1][0] - lane.left) <= 0.75 * profile.body_height
+            )
+            full_width_prose = height_ratio < 1.30 and (
+                same_body_size or line.starts_lowercase or follows_in_column and not line.paragraph_terminal
+            )
         prototype_promotion = (
             title_prototype is not None
             and (width_ratio <= 0.9 or (bbox[2] - bbox[0]) / max(0.1, local_page_width) <= 0.8)
@@ -272,7 +289,7 @@ def _classify_paragraph_titles_in_lane(
                 profile,
             )
         )
-        if prototype_promotion and not prototype_inline_heading:
+        if prototype_promotion and not prototype_inline_heading and not full_width_prose:
             line.semantic_type = "paragraph_title"
             selected_indices.add(index)
             continue
@@ -339,11 +356,14 @@ def _classify_paragraph_titles_in_lane(
             or compact_text_section
         )
         if score >= 4.0 and (has_spacing_signal or compact_local_transition) and strong_layout_signal:
-            if _is_full_width_inline_heading(
-                rows,
-                index,
-                lane_width,
-                profile,
+            if (
+                _is_full_width_inline_heading(
+                    rows,
+                    index,
+                    lane_width,
+                    profile,
+                )
+                or full_width_prose
             ):
                 continue
             line.semantic_type = "paragraph_title"
@@ -584,6 +604,61 @@ def _is_full_width_sentence_body_run(
     )
 
 
+def _two_line_numbered_lead(rows, index, width, profile):
+    """用邻域独立正文行距核验两行编号引导语，短续行本身不参与估计。"""
+    if index + 1 >= len(rows):
+        return False
+    lead, box = rows[index]
+    tail, end = rows[index + 1]
+    if not lead.two_line_run_in_candidate:
+        return False
+    if any(line.semantic_type or line.structural_title or line.explicit_section_title for line in (lead, tail)):
+        return False
+    if not lead.native_typographic_scale or lead.native_typographic_scale != tail.native_typographic_scale:
+        return False
+    if (
+        lead.baseline is None
+        or tail.baseline is None
+        or lead.visual_row_id is None
+        or tail.source_index != lead.source_index + 1
+        or tail.visual_row_id != lead.visual_row_id + 1
+        or abs(end[0] - box[0]) > 0.3 * profile.body_height
+        or box[2] - box[0] < 0.90 * width
+    ):
+        return False
+    step = tail.baseline - lead.baseline
+    if index + 2 < len(rows):
+        third, third_box = rows[index + 2]
+        if (
+            third.source_index == tail.source_index + 1
+            and third.baseline is not None
+            and third.native_typographic_scale == lead.native_typographic_scale
+            and abs(third_box[0] - box[0]) <= 0.3 * profile.body_height
+            and abs(third.baseline - tail.baseline - step) <= 0.1 * step
+        ):
+            # 三行及以上保留原有整组判断，避免改变无关公式的 XYCut 宽度样本。
+            return False
+    steps = [
+        b.baseline - a.baseline
+        for (a, ab), (b, bb) in zip(rows, rows[1:])
+        if a is not lead
+        and b is not lead
+        and a is not tail
+        and b is not tail
+        and a.baseline is not None
+        and b.baseline is not None
+        and a.visual_row_id is not None
+        and b.visual_row_id == a.visual_row_id + 1
+        and not a.semantic_type
+        and not b.semantic_type
+        and abs(ab[0] - bb[0]) <= 1.5 * profile.body_height
+        and a.native_typographic_scale == b.native_typographic_scale == lead.native_typographic_scale
+        and min(ab[2] - ab[0], bb[2] - bb[0]) > 0.4 * width
+        and 1.1 * profile.body_height < b.baseline - a.baseline < 2.4 * profile.body_height
+    ]
+    return len(steps) >= 3 and abs(step - statistics.median(steps)) <= 0.1 * statistics.median(steps)
+
+
 def _is_full_width_inline_heading(
     rows: list[tuple[_LineItem, BBox]],
     index: int,
@@ -593,6 +668,34 @@ def _is_full_width_inline_heading(
     """识别后接常规正文续行的满栏正常字号行内标题。"""
 
     line, bbox = rows[index]
+    if _two_line_numbered_lead(rows, index, lane_width, profile):
+        line.numbered_run_in_start = True
+        rows[index + 1][0].title_suppressed = True
+        return True
+    # 数学行内标记可撑高行框，连续三行同字号、齐栏且等行距才豁免编号引导语。
+    for start in range(max(0, index - 1), index + 1):
+        run = rows[start : start + 3]
+        first = run[0][0]
+        if len(run) != 3 or not first.numbered_run_in_lead:
+            continue
+        if _line_effective_height(*run[-1]) > 1.15 * profile.body_height:
+            continue
+        if not first.native_typographic_scale or any(
+            item.semantic_type
+            or item.explicit_section_title
+            or item.structural_title
+            or item.native_typographic_scale != first.native_typographic_scale
+            or not 0.85 <= _line_effective_height(item, bounds) / profile.body_height <= 1.25
+            or bounds[2] - bounds[0] < 0.9 * lane_width
+            or abs(bounds[0] - run[0][1][0]) > 0.3 * profile.body_height
+            for item, bounds in run
+        ):
+            continue
+        pitches = [b[1][1] - a[1][1] for a, b in zip(run, run[1:])]
+        if 0 < min(pitches) and max(pitches) <= min(1.06 * min(pitches), 2.1 * profile.body_height):
+            first.numbered_run_in_start = True
+            return True
+
     line_height = _line_effective_height(line, bbox)
     if (
         not 0.85 <= line_height / profile.body_height <= 1.15

@@ -29,9 +29,10 @@ def test_hyperlinked_whitespace_is_filtered_after_materialization(monkeypatch: p
     original = projector_module.select_sparse_regions
     selections = []
 
-    def observe(*args: object) -> tuple:
+    def observe(*args: object, include_kept: bool) -> tuple:
         """记录原生评分筛选结果，确认格式适配最终仍按物化语义决定保留集合。"""
-        selected = original(*args)
+        assert include_kept is False
+        selected = original(*args, include_kept=include_kept)
         selections.append(selected)
         return selected
 
@@ -39,7 +40,7 @@ def test_hyperlinked_whitespace_is_filtered_after_materialization(monkeypatch: p
     _, _, tables = projector._select_best_gap_candidate(sheet)
 
     assert len(selections) == 1
-    assert selections[0][3] == [1]
+    assert selections[0][3] == []
     assert [table.anchor for table in tables] == [(0, 0), (5, 9)]
     assert tables[0].data[0].text == '<a href="https://example.test/whitespace"> </a>'
 
@@ -56,10 +57,11 @@ def test_hidden_merged_media_does_not_replace_materialized_semantics(monkeypatch
     snapshots = []
     selections = []
 
-    def observe(*args: object) -> tuple:
+    def observe(*args: object, include_kept: bool) -> tuple:
         """记录连接矩形、评分语义和跨度，核对三类证据没有提前合并。"""
         snapshots.append(args)
-        selected = original(*args)
+        assert include_kept is False
+        selected = original(*args, include_kept=include_kept)
         selections.append(selected)
         return selected
 
@@ -69,7 +71,7 @@ def test_hidden_merged_media_does_not_replace_materialized_semantics(monkeypatch
     assert snapshots[0][2] == [(0, 0, 0, 1)]
     assert set(snapshots[0][3]) == {(0, 1), (9, 5)}
     assert snapshots[0][4] == [(0, 0, 1, 2)]
-    assert selections[0][3] == [0, 1]
+    assert selections[0][3] == []
     assert [table.anchor for table in tables] == [(5, 9)]
 
 
@@ -218,12 +220,14 @@ def test_odf_preserves_monkeypatched_callback_selector(monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("field", ["row_span", "col_span"])
-def test_odf_float_span_preserves_python_type_error(monkeypatch: pytest.MonkeyPatch, field: str) -> None:
-    """手工构造的浮点跨度须回到原 Python range 错误，不能被原生默认单格吞掉。"""
+@pytest.mark.parametrize("size", [1, 256, 257])
+def test_odf_float_span_preserves_python_type_error(monkeypatch: pytest.MonkeyPatch, field: str, size: int) -> None:
+    """L 形区域跨过稠密评分阈值时，浮点跨度仍须触发相同的整数类型错误。"""
     from docvortex._compute_backend import get_native
 
     cell = GridCell(html="visible", **{field: 1.0})
-    grid = TableGrid(rows=[[cell]])
+    unit = GridCell(html="unit")
+    grid = TableGrid(rows=[[cell] + [unit] * (size - 1)] + [[unit] for _ in range(size - 1)])
     native_select = Mock(side_effect=AssertionError("float spans must retain Python callback semantics"))
     monkeypatch.setattr(get_native(), "spreadsheet_select_regions", native_select)
 

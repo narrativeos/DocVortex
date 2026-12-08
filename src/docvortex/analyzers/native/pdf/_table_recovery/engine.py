@@ -11,7 +11,11 @@ from loguru import logger
 
 from .candidate import serialize_candidate_html
 from .banded_numeric import build_banded_numeric_candidate
-from .banded_rowspan import build_banded_rowspan_candidate
+from .body_tracks import build_body_track_candidate
+from .centered_values import build_centered_value_candidate
+from .collapsed_rows import _collapsed_body_rows_reason
+from .column_groups import build_column_group_candidate
+from .banded_rowspan import build_banded_rowspan_candidate, refine_repeated_body_bands
 from .aligned_numeric import build_aligned_numeric_candidate, regroup_numeric_text
 from .contracts import (
     NativeTableCandidate,
@@ -23,8 +27,10 @@ from .contracts import (
 )
 from .geometry import bbox_intersection, normalize_bbox
 from .hierarchical import build_hierarchical_candidate, find_nested_table_evidence, preserves_nested_cells
+from .row_groups import build_row_group_candidate
 from .sparse_hybrid import build_sparse_hybrid_candidates, diagnose_sparse_hybrid_candidate_builds
 from .sparse_multiline import build_sparse_multiline_candidates, diagnose_sparse_multiline_candidate_builds
+from .ruled_bands import build_ruled_interleaved_band_candidate
 from .rule_band import build_rule_band_candidates
 from .text import build_native_table_text
 from .text_quality import TableTextQuality, measure_table_input_quality, measure_table_text_quality
@@ -62,6 +68,7 @@ class _CandidateEvaluation:
     physical_topology_conflict: bool
     first_rejection_gate: str | None
     text_quality: tuple[TableTextQuality, ...] = ()
+    collapse_reason: str | None = None
 
 
 def _is_verified_line_candidate(candidate: NativeTableCandidate) -> bool:
@@ -484,6 +491,10 @@ def _evaluate_native_pdf_table(
         if _has_alias_affected_physical_blank_row(vector_attempts):
             sparse_multiline_allowed = False
     sparse_multiline_candidates = build_sparse_multiline_candidates(table_input, text) if sparse_multiline_allowed else []
+    if sparse_multiline_allowed and not sparse_multiline_candidates:
+        interleaved = build_ruled_interleaved_band_candidate(table_input, text)
+        if interleaved is not None:
+            sparse_multiline_candidates.append(interleaved)
     banded_candidate = (
         build_banded_numeric_candidate(table_input, text, {})
         if sparse_multiline_allowed and not _retain_column_consistent_candidates(sparse_multiline_candidates, minimum_columns)
@@ -554,15 +565,56 @@ def _evaluate_native_pdf_table(
             # 重复横线带内的独立数值行证明旧视觉行桥接；仅首列有跨行证据。
             selected = rowspan_candidate
             text = aligned_text
+    # 物理网格若只有表头/正文两带，仍可能在一个宽格内收下全部数据行。
+    coarse_band = selected is not None and selected.source == "vector_grid" and selected.rows == 2
+    if (selected is None or coarse_band) and not physical_topology_conflict and not nested_evidence:
+        body_candidate = build_body_track_candidate(table_input, text)
+        if body_candidate is not None and body_candidate.cols >= max(selected.cols if selected else 0, minimum_columns):
+            selected = body_candidate
+            candidates.append(body_candidate)
+            generated_candidates.append(body_candidate)
+    if not physical_topology_conflict and not nested_evidence and (selected is None or selected.source == "sparse_multiline"):
+        grouped = build_column_group_candidate(table_input, text, selected)
+        if grouped is not None and grouped.cols >= minimum_columns:
+            selected = grouped
+            generated_candidates.append(grouped)
+            candidates.append(grouped)
+    if selected is None and sparse_hybrid_allowed and not nested_evidence and minimum_columns <= 3:
+        centered = build_centered_value_candidate(table_input, text)
+        if centered is not None:
+            selected = centered
+            generated_candidates.append(centered)
+            candidates.append(centered)
+    if sparse_hybrid_allowed and not nested_evidence and (selected is None or "evidence=rule_band" in selected.issues):
+        row_groups = build_row_group_candidate(table_input, text)
+        if (
+            row_groups is not None
+            and row_groups.cols >= minimum_columns
+            and (selected is None or row_groups.rows < selected.rows and row_groups.cols > selected.cols)
+        ):
+            selected = row_groups
+            generated_candidates.append(row_groups)
+            candidates.append(row_groups)
+    if selected is not None and (
+        _is_verified_line_candidate(selected)
+        or selected.score >= 0.98
+        and {"evidence=rule_band", "evidence=ruled_interleaved_bands"}.intersection(selected.issues)
+    ):
+        refined = refine_repeated_body_bands(table_input, text, selected)
+        if refined is not None:
+            selected = refined
+            candidates.append(refined)
+            generated_candidates.append(refined)
     if selected is not None:
         first_rejection_gate = None
+    elif nested_evidence and not candidates:
+        # 后备网格可能在列缝校验阶段就被排除，仍保留已确认的嵌套子列诊断。
+        first_rejection_gate = "nested_cell_undercount"
     elif not generated_candidates:
         first_rejection_gate = "candidate_generation"
     elif not candidates:
         first_rejection_gate = (
-            "nested_cell_undercount"
-            if nested_evidence
-            else "physical_column_undercount"
+            "physical_column_undercount"
             if minimum_columns and any(candidate.cols < minimum_columns for candidate in generated_candidates)
             else "undercount_guard"
         )
@@ -570,6 +622,7 @@ def _evaluate_native_pdf_table(
         first_rejection_gate = "verified_threshold"
     else:
         first_rejection_gate = "topology_conflict"
+    collapse_reason = None
     text_quality = (input_quality,)
     if selected is not None:
         output_quality = measure_table_text_quality((cell.content for cell in selected.cells), stage="output")
@@ -577,6 +630,9 @@ def _evaluate_native_pdf_table(
         if output_quality.rejected:
             selected = None
             first_rejection_gate = "text_quality"
+        elif collapse_reason := _collapsed_body_rows_reason(selected, text):
+            selected = None
+            first_rejection_gate = "collapsed_body_rows"
     return _CandidateEvaluation(
         primitive_count,
         text,
@@ -586,6 +642,7 @@ def _evaluate_native_pdf_table(
         physical_topology_conflict,
         first_rejection_gate,
         text_quality,
+        collapse_reason,
     )
 
 
@@ -632,6 +689,10 @@ def diagnose_native_pdf_table(table_input: NativeTableInput) -> dict[str, Any]:
         if evaluation.text is not None
         else ()
     )
+    if evaluation.text is not None:
+        interleaved_record: dict[str, Any] = {}
+        build_ruled_interleaved_band_candidate(table_input, evaluation.text, interleaved_record)
+        sparse_multiline_attempts += (interleaved_record,)
     first_rejection_gate = evaluation.first_rejection_gate
     if first_rejection_gate == "candidate_generation":
         text_attempt = next(
@@ -713,6 +774,7 @@ def diagnose_native_pdf_table(table_input: NativeTableInput) -> dict[str, Any]:
         "glyph_count": len(evaluation.text.glyphs) if evaluation.text else 0,
         "visual_text_rows": len(evaluation.text.rows) if evaluation.text else 0,
         "first_rejection_gate": first_rejection_gate,
+        "collapse_reason": evaluation.collapse_reason,
         "text_quality": [quality.diagnostic() for quality in evaluation.text_quality],
         "line_rect_topology_conflict": (
             evaluation.physical_topology_conflict or _has_line_rect_topology_conflict(evaluation.candidates)
@@ -736,6 +798,8 @@ def recover_native_pdf_table(
     evaluation = _evaluate_native_pdf_table(table_input)
     selected = evaluation.selected
     if selected is None or evaluation.text is None:
+        if evaluation.collapse_reason:
+            logger.debug("Native table rejected: reason=collapsed_body_rows, detail={}", evaluation.collapse_reason)
         for quality in evaluation.text_quality:
             if quality.rejected:
                 logger.bind(table_text_quality=quality.diagnostic()).debug(

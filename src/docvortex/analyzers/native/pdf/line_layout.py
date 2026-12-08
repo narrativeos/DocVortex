@@ -82,6 +82,12 @@ def _should_connect_semantic_rows(
 
     previous_line, previous_bbox = previous
     current_line, current_bbox = current
+    if (
+        previous_line.dominant_rgb
+        and current_line.dominant_rgb
+        and any(abs(a - b) >= 48 for a, b in zip(previous_line.dominant_rgb, current_line.dominant_rgb))
+    ):
+        return False
     if previous_line.semantic_type != current_line.semantic_type:
         return False
     if (
@@ -785,6 +791,59 @@ def _is_structural_typography_gap(
     return prominent_gap and (pair_height / minimum_height >= 1.12 or reliable_style_change)
 
 
+def _inflated_lane_pitch(lane):
+    """取同栏重复的真实基线间距，仅在多数行的字框虚高时返回。"""
+    rows = [(row.baseline, row.effective_height) for row, _ in lane.lines if row.baseline is not None and row.angle == 0]
+    baselines = sorted({baseline for baseline, _ in rows})
+    steps = [b - a for a, b in zip(baselines, baselines[1:]) if b - a > 1]
+    if len(steps) < 3:
+        return None
+    pitch = statistics.median(steps)
+    if statistics.median(height for _, height in rows) > 1.25 * pitch and sum(
+        abs(step - pitch) < 0.1 * pitch for step in steps
+    ) >= 0.65 * len(steps):
+        return pitch
+    return None
+
+
+def _local_inflated_pitch(lane, previous, current):
+    """全栏行距无共识时，从当前边向两侧寻找同尺度、同节奏的连续原始行。"""
+    if previous.baseline is None or current.baseline is None:
+        return None
+    step = current.baseline - previous.baseline
+    if step <= 1 or previous.effective_height <= 1.25 * step:
+        return None
+
+    def adjacent(a, b):
+        """物理行与源编号须同步递增，避免跨栏或跨越不同字号的排版区。"""
+        return (
+            a.angle == b.angle == 0
+            and a.baseline is not None
+            and b.baseline is not None
+            and a.visual_row_id is not None
+            and b.visual_row_id == a.visual_row_id + 1
+            and b.source_index == a.source_index + 1
+            and abs(b.baseline - a.baseline - step) < 0.08 * step
+            and all(
+                0.92 < line.effective_height / previous.effective_height < 1.08 and line.effective_height > 1.25 * step
+                for line in (a, b)
+            )
+        )
+
+    rows = lane.lines
+    index = next((i for i, (line, _) in enumerate(rows) if line is previous), None)
+    if index is None or index + 1 >= len(rows) or rows[index + 1][0] is not current or not adjacent(previous, current):
+        return None
+    left, right = index, index + 1
+    while left and adjacent(rows[left - 1][0], rows[left][0]):
+        left -= 1
+    while right + 1 < len(rows) and adjacent(rows[right][0], rows[right + 1][0]):
+        right += 1
+    if right - left >= 3:
+        return _inflated_lane_pitch(_TextLane(lane.left, lane.right, rows[left : right + 1]))
+    return None
+
+
 def _should_connect_text_rows(
     previous: tuple[_LineItem, BBox],
     current: tuple[_LineItem, BBox],
@@ -811,6 +870,16 @@ def _should_connect_text_rows(
         return False
     if current_height < 0.88 * previous_height and vertical_gap > regular_gap + max(0.25 * previous_height, 3.0 * gap_mad):
         return False
+    # 小字号短尾切换到大字号正文时，用真实墨迹和栏内基线检查漏掉的空行。
+    if (
+        previous_line.ink_bbox
+        and current_line.ink_bbox
+        and 0 < previous_line.em_height < 0.85 * current_line.em_height
+        and (ink_gap := current_line.ink_bbox[1] - previous_line.ink_bbox[3]) > current_line.em_height
+    ):
+        pitch = _inflated_lane_pitch(lane)
+        if pitch and ink_gap > pitch:
+            return False
     both_fill_lane = previous_width >= 0.8 * lane_width and current_width >= 0.8 * lane_width
     aligned_left_edges = abs(previous_bbox[0] - current_bbox[0]) <= 0.5 * pair_height
     current_returns_to_lane_left = (
@@ -945,8 +1014,19 @@ def _should_connect_text_rows(
         and not mixed_cjk_continuation
         and not emphasized_enumeration_tail
     ):
-        # 显式样式位与显著字重同时变化仍是硬边界，不能被满栏几何放宽。
-        return False
+        # 行内强调可能跨越换行；两端实际字体相同且同字号、满栏紧排才放行，后续屏障照常检查。
+        continuous_run = (
+            previous_line.edge_fonts[1] is not None
+            and previous_line.edge_fonts[1] == current_line.edge_fonts[0]
+            and both_fill_lane
+            and aligned_left_edges
+            and height_ratio <= 1.1
+            and -0.15 * pair_height <= vertical_gap <= regular_gap + 0.25 * pair_height
+            and previous_line.text.rstrip()[-1:].isalpha()
+            and current_line.text.lstrip()[:1].islower()
+        )
+        if not continuous_run:
+            return False
     if (
         not is_hyphen_at_line_end(previous_line.text)
         and _is_structural_typography_gap(
@@ -974,7 +1054,25 @@ def _should_connect_text_rows(
             return False
 
     if vertical_gap < -0.25 * pair_height:
-        return False
+        # 用栏内重复基线及连续的物理行号核验膨胀字框，实际墨迹之间必须有间隙。
+        pitch = _inflated_lane_pitch(lane)
+        if pitch is None:
+            pitch = _local_inflated_pitch(lane, previous_line, current_line)
+        if not pitch or not previous_line.ink_bbox or not current_line.ink_bbox:
+            return False
+        if (
+            previous_line.baseline is None
+            or current_line.baseline is None
+            or previous_line.visual_row_id is None
+            or current_line.visual_row_id != previous_line.visual_row_id + 1
+            or current_line.source_index != previous_line.source_index + 1
+            or min(previous_height, current_height) <= 1.25 * pitch
+            or abs(current_line.baseline - previous_line.baseline - pitch) > 0.1 * pitch
+            or not 0 < current_line.ink_bbox[1] - previous_line.ink_bbox[3] < 0.5 * pitch
+            or current_bbox[0] - lane.left > 0.4 * pitch
+        ):
+            return False
+        vertical_gap = current_line.ink_bbox[1] - previous_line.ink_bbox[3]
     if (
         _bbox_axis_overlap_ratio(previous_bbox, current_bbox, axis="x") < 0.5
         and abs(previous_bbox[0] - current_bbox[0]) > 1.5 * pair_height

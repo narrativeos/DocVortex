@@ -8,6 +8,7 @@ from docvortex.document.contracts import HtmlSourceContext
 
 if TYPE_CHECKING:
     from ...document.pdf._document import PDFDocument
+    from .contracts import PageLayoutAssessment
 
 
 class PdfModel:
@@ -16,39 +17,127 @@ class PdfModel:
     def __init__(self) -> None:
         """保存本次结构分析结果与诊断，各文档间使用独立实例状态。"""
         self.diagnostics = ()
+        self.layout_page_confidences: tuple[float, ...] = ()
+        self.layout_page_assessments: tuple[PageLayoutAssessment, ...] = ()
         self.extensions = {}
         self._tagged = None
         self._prepared_document = None
 
-    def _prepare_structure(self, pdf_doc: PDFDocument):
+    def _prepare_structure(self, pdf_doc: PDFDocument, *, collect_layout_diagnostics: bool = False):
         """在自动分类前获取结构覆盖证据，随后 predict 复用同一次读取。"""
         from .pdf.tagged import prepare_tagged_analysis
 
-        if self._prepared_document is not pdf_doc:
-            self._tagged = prepare_tagged_analysis(pdf_doc)
+        if self._prepared_document is not pdf_doc or (
+            collect_layout_diagnostics and self._tagged is not None and not self._tagged.collect_layout_diagnostics
+        ):
+            self._tagged = (
+                prepare_tagged_analysis(pdf_doc, collect_layout_diagnostics=True)
+                if collect_layout_diagnostics
+                else prepare_tagged_analysis(pdf_doc)
+            )
             self._prepared_document = pdf_doc
         return self._tagged
 
-    def predict(self, pdf_doc: PDFDocument, *, pdf_structure: Literal["auto", "off"] = "auto") -> list[list[dict[str, Any]]]:
-        """分析调用方持有的 PDFDocument，在所有文字匹配结束后统一输出可见英数。"""
+    def predict(
+        self,
+        pdf_doc: PDFDocument,
+        *,
+        pdf_structure: Literal["auto", "off"] = "auto",
+        collect_layout_diagnostics: bool = False,
+    ) -> list[list[dict[str, Any]]]:
+        """返回逐页模型。开启诊断时，layout_page_confidences 按物理页顺序提供 0 至 1 的版面伪置信度。"""
         from ...content import normalize_pdf_model_text
         from .pdf import pipeline
         from ...errors import InvalidRequestError
 
         if pdf_structure not in {"auto", "off"}:
             raise InvalidRequestError("pdf_structure_invalid", "pdf_structure must be auto or off", "pdf_structure")
-        self.diagnostics, self.extensions = (), {}
+        self.diagnostics, self.extensions, self.layout_page_confidences, self.layout_page_assessments = (), {}, (), ()
         try:
-            tagged = self._prepare_structure(pdf_doc) if pdf_structure == "auto" else None
+            tagged = (
+                self._prepare_structure(pdf_doc, **({"collect_layout_diagnostics": True} if collect_layout_diagnostics else {}))
+                if pdf_structure == "auto"
+                else None
+            )
+            major_missing_visuals: dict[int, str] = {}
+            vector_summaries: dict[int, tuple[int, int, int]] = {}
             if tagged is None:
-                pages = pipeline._analyze_native_document(pdf_doc)
+                if collect_layout_diagnostics:
+                    from .pdf.layout_diagnostics import suppress_repeated_marginal_visuals
+
+                    layout_pages = []
+                    pages = pipeline._analyze_native_document(pdf_doc, layout_pages=layout_pages)
+                    suppress_repeated_marginal_visuals(layout_pages)
+                    program_controls = {i: ev.program_controls for i, ev in enumerate(layout_pages) if ev.program_controls}
+                    vector_summaries = {
+                        i: ev.vector_summary for i, ev in enumerate(layout_pages) if ev.vector_summary is not None
+                    }
+                    major_missing_visuals = {
+                        index: reason
+                        for index, (evidence, blocks) in enumerate(zip(layout_pages, pages, strict=True))
+                        if (reason := evidence.major_missing_visual(blocks)) is not None
+                    }
+                    self.diagnostics = tuple(
+                        diagnostic
+                        for index, (evidence, blocks) in enumerate(zip(layout_pages, pages, strict=True))
+                        for diagnostic in evidence.diagnose(blocks, index)
+                    )
+                else:
+                    pages = pipeline._analyze_native_document(pdf_doc)
             else:
                 from ...document.pdf.structure import STRUCTURE_EXTENSION
 
                 pages = tagged.predict()
                 self.diagnostics = tuple(tagged.diagnostics)
+                if collect_layout_diagnostics:
+                    self.diagnostics += tagged.layout_diagnostics
+                    program_controls = tagged.layout_program_controls
+                    major_missing_visuals = tagged.layout_major_missing_visuals
+                    vector_summaries = tagged.layout_vector_summaries
                 self.extensions[STRUCTURE_EXTENSION] = tagged.extension()
             normalize_pdf_model_text(pages)
+            if collect_layout_diagnostics:
+                from ...document.pdf.native_contracts import PDFPageVectorGeometry
+                from .pdf.layout_diagnostics import discard_block_glyphs
+                from .pdf.layout_risk_scoring import assess_layout_pages
+
+                empty_vector_geometry = PDFPageVectorGeometry((), ())
+
+                def vector_geometry(index):
+                    """只为严重区域候选读取原生绘图几何，无矢量页直接复用空几何避免重开 PDFium。"""
+                    if vector_summaries.get(index) == (0, 0, 0):
+                        return pdf_doc.page_size(index), empty_vector_geometry
+                    return pdf_doc.page_size(index), pdf_doc.get_page_vector_geometry(index)
+
+                def source_lines(index):
+                    """候选图框通过廉价几何预筛后，再核对可见 PDF 图层中的真实文字位置。"""
+                    return pdf_doc.get_page_lines(index, visible_only=True)
+
+                skip_vector_conflict = {
+                    index
+                    for index, (drawing_count, visible_paths, _) in vector_summaries.items()
+                    if drawing_count < 2 and visible_paths < 3
+                }
+                assessments = assess_layout_pages(
+                    pages,
+                    program_controls=program_controls,
+                    vector_geometry=vector_geometry,
+                    page_size=pdf_doc.page_size,
+                    source_lines=source_lines,
+                    diagnostics=self.diagnostics,
+                    major_missing_visuals=major_missing_visuals,
+                    skip_vector_conflict=skip_vector_conflict,
+                    skip_grid_risk={
+                        index
+                        for index, (drawing_count, visible_paths, _) in vector_summaries.items()
+                        if drawing_count < 7 and visible_paths < 6
+                    },
+                )
+                self.layout_page_assessments = assessments
+                self.layout_page_confidences = tuple(item.confidence for item in assessments)
+                for blocks in pages:
+                    for block in blocks:
+                        discard_block_glyphs(block)
             return pages
         finally:
             self._tagged = None

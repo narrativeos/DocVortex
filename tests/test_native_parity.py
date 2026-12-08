@@ -30,11 +30,12 @@ def test_native_registration_contract(native):
         "ofd_table_stats": "()",
         "rtf_group_spans": "(data, direct_only, max_tokens, max_depth)",
         "rtf_group_stats": "()",
-        "spreadsheet_select_regions": "(starts, content_points, content_rectangles, semantic_positions, spans, max_row, max_col, diagnostics=False)",
+        "spreadsheet_select_regions": "(starts, content_points, content_rectangles, semantic_positions, spans, max_row, max_col, diagnostics=False, *, include_kept=True)",
         "spreadsheet_discover_regions": "(starts, content_points, content_rectangles, max_row, max_col, gap_tolerance)",
         "spreadsheet_keep_maximal_semantic_sets": "(semantic_sets)",
         "spreadsheet_region_stats": "()",
         "image_components": "(data, width, height)",
+        "image_partition_plan": "(data, width, height, target_ratio, max_analysis_pixels, max_candidates, max_search_edges, max_pages, protected_ranges=None, max_page_height=None, stage_guards=None)",
         "image_contours": "(data, width, height, external)",
         "image_resize": "(data, width, height, channels, depth, target_w, target_h, mode, xindices, xweights, yindices, yweights)",
         "image_warp": "(data, width, height, channels, depth, target_w, target_h, mode, replicate, value, inverse, affine)",
@@ -181,7 +182,7 @@ def test_native_registration_contract(native):
         "TableNoteMetrics": ("builtins", "(items)"),
         "TableRowGeometry": ("builtins", "(boxes)"),
     }
-    constants = {"PROTOCOL_VERSION": 45, "PDFIUM_RECORD_BATCH_SIZE": 1024}
+    constants = {"PROTOCOL_VERSION": 51, "PDFIUM_RECORD_BATCH_SIZE": 1024}
     assert {name for name in dir(native) if not name.startswith("__")} == functions.keys() | classes.keys() | constants.keys()
     for name, signature in functions.items():
         function = getattr(native, name)
@@ -387,3 +388,31 @@ def test_canonical_coordinate_sharing(native, angle):
     if angle == 0:
         assert source is local_source and ink is local_ink and point is local_point
     assert pickle.dumps((raw, tight, origin)) == before
+
+
+def test_image_planner_accepts_contiguous_byte_buffers(native):
+    """不可变与可变连续缓冲区共用几何结果，非连续视图、错误元素和尺寸均被拒绝。"""
+    import numpy as np
+
+    rows = np.full((150, 64, 3), 255, dtype=np.uint8)
+    rows[::16, 8:45] = 30
+    args = (64, 150, 1.4, 20_000, 1000, 10000, 150)
+    raw = rows.tobytes()
+    expected = native.image_partition_plan(raw, *args, max_page_height=100)
+    assert len(expected) == 6
+    for data in (
+        rows,
+        bytearray(raw),
+        memoryview(rows),
+        memoryview(rows).toreadonly(),
+        memoryview(raw),
+        memoryview(b"offset" + raw)[6:],
+        memoryview(np.frombuffer(raw, dtype=np.uint8).reshape(rows.shape)),
+    ):
+        assert native.image_partition_plan(data, *args, max_page_height=100) == expected
+    for bad in (rows[:, ::-1], rows.transpose(1, 0, 2), rows.view(np.int8), rows.reshape(-1).view(np.uint16), raw[:-1]):
+        with pytest.raises((ValueError, BufferError)):
+            native.image_partition_plan(bad, *args)
+    assert native.image_partition_plan(raw, *args, max_page_height=1)[0][-1] == 150
+    with pytest.raises(ValueError, match="invalid max_page_height"):
+        native.image_partition_plan(raw, *args, max_page_height=0)

@@ -4,20 +4,29 @@ from __future__ import annotations
 
 import statistics
 import re
-from typing import Any, Sequence
+from typing import TYPE_CHECKING, Any, Sequence
 
 from .....foundation._text import is_hyphen_at_line_end
 from .....schema import BBox
-from ..geometry import _bbox_axis_overlap_ratio, _bbox_union_many, _rotate_bbox_to_upright, _transform_axis_lines
+from ..geometry import (
+    _bbox_axis_overlap_ratio,
+    _bbox_overlap_in_first,
+    _bbox_union,
+    _bbox_union_many,
+    _rotate_bbox_to_upright,
+    _transform_axis_lines,
+)
 from ..line_layout import (
     _title_fonts_compatible,
     _estimate_lane_gap,
+    _inflated_lane_pitch,
     _infer_text_lanes,
     _horizontal_rule_separates_rows,
     _line_effective_height,
     _should_connect_semantic_rows,
     _should_connect_text_rows,
 )
+from ..inline.types import PDF_FONT_ITALIC_FLAG
 from ..models import _AxisLine, _LineItem
 from ..native_text import _normalize_native_run_text
 from .common import _FIGURE_CAPTION_MARKER_RE, _PARAGRAPH_FORMULA_CONTEXT_MARKER, _merge_text_line_content
@@ -53,6 +62,22 @@ from .rows import (
     _structured_text_break_sources,
 )
 
+if TYPE_CHECKING:
+    from ..layout_diagnostics import LayoutDiagnosticPage
+
+
+def _merge_component_text(lines: list[_LineItem]) -> str:
+    """仅在同文完整拼写证实两侧词形时保留硬连字符，其余行继续使用统一断词规则。"""
+    parts = [lines[0].text]
+    for previous, current in zip(lines, lines[1:]):
+        if previous.attested_hyphen_tails:
+            word = re.match(r"([A-Za-z]+)\b", current.text.lstrip())
+            if word and word[1].casefold() in previous.attested_hyphen_tails:
+                parts[-1] += current.text.lstrip()
+                continue
+        parts.append(current.text)
+    return _merge_text_line_content(parts)
+
 
 def _build_text_blocks(
     lines: list[_LineItem],
@@ -60,9 +85,11 @@ def _build_text_blocks(
     page_size: tuple[float, float],
     drawing_lines: list[_AxisLine] | None = None,
     *,
+    equation_bboxes: Sequence[BBox] = (),
     page_footnote_groups: Sequence[set[int]] | None = None,
     page_index: int | None = None,
     visual_bboxes: Sequence[BBox] | None = None,
+    layout_page: LayoutDiagnosticPage | None = None,
 ) -> list[dict[str, Any]]:
     """先构建分组脚注，再按类型屏障、栏带和自然段边界聚合其余文本。"""
 
@@ -141,7 +168,28 @@ def _build_text_blocks(
                 )
             )
             explicit_break_sources = _explicit_text_break_sources(lane)
+            explicit_break_sources.update(
+                following.source_index
+                for (previous, _), (following, _) in zip(lane.lines, lane.lines[1:])
+                if previous.paragraph_terminal
+                and previous.text.endswith("▲")
+                and following.visual_row_id != previous.visual_row_id
+            )
             explicit_break_sources.update(_prose_paragraph_break_sources(lane, regular_gap, gap_mad))
+            pitch = _inflated_lane_pitch(lane)
+            if pitch:
+                # 已确认的膨胀栏内，隔一空行且正体转斜体的段首不得在块级重新合并。
+                explicit_break_sources.update(
+                    b.source_index
+                    for (a, _), (b, _) in zip(lane.lines, lane.lines[1:])
+                    if a.baseline is not None
+                    and b.baseline is not None
+                    and b.baseline - a.baseline > 1.6 * pitch
+                    and a.edge_fonts[1]
+                    and not a.edge_fonts[1][1] & PDF_FONT_ITALIC_FLAG
+                    and b.edge_fonts[0]
+                    and b.edge_fonts[0][1] & PDF_FONT_ITALIC_FLAG
+                )
             explicit_break_sources.update(_cjk_prose_break_sources(lane, regular_gap, gap_mad))
             explicit_break_sources.update(_cjk_entry_break_sources(lane))
             protected_break_sources.update(explicit_break_sources)
@@ -162,11 +210,21 @@ def _build_text_blocks(
             }
             structured_break_sources.update(rule_break_sources)
             protected_break_sources.update(rule_break_sources)
+            if layout_page is not None:
+                for previous, current in zip(lane.lines, lane.lines[1:]):
+                    if current[0].source_index in protected_break_sources:
+                        layout_page.record_break(previous[0], current[0])
             hanging_indent_groups = _build_hanging_indent_group_map(
                 lane,
                 table_bboxes,
                 local_axis_lines,
             )
+            # 几何悬挂组可能把下一编号条目的缩进首行当作上一条的末行。
+            for line, _ in lane.lines:
+                if line.source_index in structured_break_sources and re.match(
+                    r"^\s*[（(]\d+[）)]\s*[\u3400-\u9fff]", line.text
+                ):
+                    hanging_indent_groups.pop(line.source_index, None)
             component: list[tuple[_LineItem, BBox]] = [lane.lines[0]]
             components: list[list[tuple[_LineItem, BBox]]] = []
             for previous, current in zip(lane.lines, lane.lines[1:]):
@@ -234,6 +292,17 @@ def _build_text_blocks(
                             table_bboxes,
                             local_axis_lines,
                         )
+                if should_connect and current[0].paragraph_formula_context and equation_bboxes and not angle:
+                    # 短引词与公式同行时，不能让上一满行的宽度把独立公式包进正文框。
+                    if any(
+                        current[1][2] <= eq[0]
+                        and _bbox_axis_overlap_ratio(current[1], eq, axis="y") >= 0.7
+                        and _bbox_overlap_in_first(eq, _bbox_union(previous[1], current[1])) >= 0.5
+                        for eq in equation_bboxes
+                    ):
+                        should_connect = False
+                        protected_break_sources.add(current[0].source_index)
+                        structured_break_sources.add(current[0].source_index)
                 if should_connect:
                     component.append(current)
                 else:
@@ -254,7 +323,7 @@ def _build_text_blocks(
                         normalized for line in component_lines if (normalized := _normalize_native_run_text(line.text))
                     )
                 else:
-                    content = _merge_text_line_content([line.text for line in component_lines])
+                    content = _merge_component_text(component_lines)
                 if not content:
                     continue
                 visual_row_ids = {line.visual_row_id for line in component_lines if line.visual_row_id is not None}
@@ -327,6 +396,7 @@ def _build_text_blocks(
     return grouped_blocks + _merge_paragraph_formula_context_blocks(
         blocks,
         page_size,
+        equation_bboxes,
     )
 
 

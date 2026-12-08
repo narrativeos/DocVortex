@@ -1,8 +1,9 @@
-"""使用 PDF 原生字符几何为高置信表格 HTML 恢复上下标。"""
+"""使用 PDF 原生字符的几何和字体证据，为表格 HTML 恢复上下标、强调和换行。"""
 
 from __future__ import annotations
 
 import html
+import re
 from collections import defaultdict
 from typing import Any
 
@@ -29,7 +30,7 @@ from .inline.scripts import (
     _script_line_char_roles,
 )
 from .inline.detection import _char_font_styles, _pdf_font_metadata
-from .inline.types import PDF_FONT_ITALIC_FLAG
+from .inline.types import PDF_BOLD_MIN_COMPARABLE_CHAR_COUNT, PDF_FONT_ITALIC_FLAG
 from .line_merging import _merge_overlapping_inline_text_clusters
 from .models import _LineItem
 from .native_text import _fill_native_typography
@@ -39,6 +40,112 @@ _owned_cell_batches = 0
 _owned_cell_lines = 0
 _owned_cell_fallbacks = 0
 _TIGHT_GLYPH_SOURCE_SLOT = NativeTableGlyph.source_index
+_ITALIC_FONT_NAME_RE = re.compile(r"(?i:italic|oblique|slant)|(?:(?<![a-zA-Z])(?i:ital)|(?<=[a-z])Ital)(?![a-z])")
+
+
+def _has_italic_font_name(name: str) -> bool:
+    """识别全称和独立或驼峰式 Ital 标记，避免把 Digital 等普通词判为斜体。"""
+    return bool(_ITALIC_FONT_NAME_RE.search(name))
+
+
+def _char_inline_font_styles(char: Char) -> tuple[bool, bool]:
+    """沿用字符粗体证据，并用显式字体名补足缺失的斜体标志。"""
+    name, flags, _ = _pdf_font_metadata(char)
+    return "bold" in _char_font_styles(char), bool(flags & PDF_FONT_ITALIC_FLAG) or _has_italic_font_name(name)
+
+
+def _alnum_style_counts(
+    glyphs: list[NativeTableGlyph],
+    chars_by_source: dict[int, Char],
+) -> dict[tuple[bool, bool] | None, int]:
+    """按字体累计字母数字；单列未知来源，避免把不完整的行当成一致样式。"""
+    counts = defaultdict(int)
+    for glyph in glyphs:
+        count = sum(ch.isalnum() for ch in glyph.text)
+        if count:
+            char = chars_by_source.get(glyph.source_index)
+            counts[_char_inline_font_styles(char) if char is not None else None] += count
+    return counts
+
+
+def _contains_cjk(text: str) -> bool:
+    """判断文本是否包含常见中日韩表意字符。"""
+    return any("\u3400" <= ch <= "\u9fff" for ch in text)
+
+
+def _cell_has_internal_style_contrast(
+    glyphs: list[NativeTableGlyph],
+    median_height: float,
+    chars_by_source: dict[int, Char],
+) -> bool:
+    """两种已知样式各自形成连续有效片段时才保留强调，排除散落单字和中文伪粗体错配。"""
+    if not glyphs or cell_writing_angle(glyphs) is None:
+        return False
+    rows, _ = cell_text_rows(glyphs, median_height)
+    qualified: set[tuple[bool, bool]] = set()
+    cjk_styles: set[tuple[bool, bool]] = set()
+    has_uniform_bold_line = False
+    for row in rows:
+        line_counts = _alnum_style_counts(row, chars_by_source)
+        if len(line_counts) == 1:
+            line_style, line_alnum = next(iter(line_counts.items()))
+            if line_style == (True, False) and line_alnum >= PDF_BOLD_MIN_COMPARABLE_CHAR_COUNT:
+                has_uniform_bold_line = True
+        run_style: tuple[bool, bool] | None = None
+        run_alnum = 0
+        for glyph in row:
+            char = chars_by_source.get(glyph.source_index)
+            style = _char_inline_font_styles(char) if char is not None else None
+            if style is not None and _contains_cjk(glyph.text):
+                cjk_styles.add(style)
+            alnum = sum(ch.isalnum() for ch in glyph.text)
+            if style == run_style:
+                run_alnum += alnum
+            else:
+                if run_style is not None and run_alnum >= PDF_BOLD_MIN_COMPARABLE_CHAR_COUNT:
+                    qualified.add(run_style)
+                run_style = style
+                run_alnum = alnum
+        if run_style is not None and run_alnum >= PDF_BOLD_MIN_COMPARABLE_CHAR_COUNT:
+            qualified.add(run_style)
+    if len(qualified) < 2:
+        return False
+    # 中文 PDF 常以描边伪粗体搭配拉丁真粗体，导致同行内只有穿插的英文/数字被判成粗体。
+    if (
+        cjk_styles
+        and not any(bold for bold, _ in cjk_styles)
+        and qualified == {(False, False), (True, False)}
+        and not has_uniform_bold_line
+    ):
+        return False
+    return True
+
+
+def _style_break_predecessors(
+    glyphs: list[NativeTableGlyph],
+    median_height: float,
+    chars_by_source: dict[int, Char],
+) -> dict[int, frozenset[int]]:
+    """给跨样式的相邻视觉行建立来源映射，仅两侧均为可靠单一样式时允许换行。"""
+    if not glyphs or cell_writing_angle(glyphs) is None:
+        return {}
+    rows, _ = cell_text_rows(glyphs, median_height)
+    if len(rows) < 2:
+        return {}
+    predecessors = {}
+    previous_style = None
+    for index, row in enumerate(rows):
+        counts = _alnum_style_counts(row, chars_by_source)
+        style = None
+        if len(counts) == 1:
+            candidate, count = next(iter(counts.items()))
+            if count >= PDF_BOLD_MIN_COMPARABLE_CHAR_COUNT:
+                style = candidate
+        if previous_style is not None and style is not None and previous_style != style:
+            previous_sources = frozenset(g.source_index for g in rows[index - 1])
+            predecessors.update((g.source_index, previous_sources) for g in row)
+        previous_style = style
+    return predecessors
 
 
 def table_script_stats() -> tuple[int, int, int]:
@@ -350,6 +457,44 @@ def _cell_script_roles_from_lines(
     )
 
 
+def _period_visible_spaces(glyphs, chars_by_source, origins) -> dict[int, bool]:
+    """用同一基线的源推进量判定确定可见的空格，保留真实数字分组留白。"""
+    decisions = {}
+    for left, right in zip(glyphs, glyphs[1:]):
+        a, b = left.source_index, right.source_index
+        if right.visual_row != left.visual_row or b != a + 2:
+            continue
+        previous = chars_by_source.get(a, {})
+        following = chars_by_source.get(b, {})
+        space = chars_by_source.get(a + 1, {})
+        if space.get("char") != " " or not previous or not following or previous.get("font") != following.get("font"):
+            continue
+        first = _coerce_bbox(previous.get("loose_bbox") or previous.get("bbox"))
+        second = _coerce_bbox(following.get("loose_bbox") or following.get("bbox"))
+        first_origin = origins.get(a) or previous.get("origin")
+        second_origin = origins.get(b) or following.get("origin")
+        if first is None or second is None or first_origin is None or second_origin is None:
+            continue
+        em = min(first[3] - first[1], second[3] - second[1])
+        if em <= 0 or abs(first_origin[1] - second_origin[1]) > 0.1 * em:
+            continue
+        gap = second[0] - first[2]
+        if 0.14 * em <= gap:
+            decisions[b] = True
+        elif space.get("is_generated") is False:
+            blank = _coerce_bbox(space.get("loose_bbox") or space.get("bbox"))
+            if (
+                blank is not None
+                and blank[2] - blank[0] >= 0.12 * em
+                and abs(blank[0] - first[2]) <= 0.1 * em
+                and -0.15 * em <= gap <= 0.055 * em
+                and second[0] < blank[0] + 0.25 * (blank[2] - blank[0])
+            ):
+                # 有字体宽度的空白被源文字矩阵完全抵销时，字形连续如普通词或金额。
+                decisions[b] = False
+    return decisions
+
+
 def _render_styled_cell(
     cell: NativeTableCell,
     glyphs: list[NativeTableGlyph],
@@ -361,17 +506,35 @@ def _render_styled_cell(
     origins: dict[int, tuple[float, float]] | None = None,
     preserve_font_styles: bool = False,
     _possible_space_indices: set[int] | None = None,
+    preserve_printed_spacing: bool = False,
 ) -> str:
     """按原字符来源安全插入上下标及可选的粗斜体，文字不匹配时保持转义回退。"""
 
-    parts = build_cell_text_parts(glyphs, median_height)
+    parts = build_cell_text_parts(glyphs, median_height, cell_bbox=cell.bbox)
     if "".join(text for text, _source_index in parts) != cell.content:
         return html.escape(cell.content, quote=False)
+    source_spacing = (
+        _period_visible_spaces(glyphs, chars_by_source, origins or {})
+        if preserve_printed_spacing and chars_by_source is not None
+        else {}
+    )
 
     rendered: list[str] = []
     active_role: ScriptRole = "body"
     active_styles = (False, False)
     active_parts: list[str] = []
+    styles_by_source = {}
+    if preserve_font_styles and chars_by_source:
+        styles_by_source = {
+            g.source_index: _char_inline_font_styles(chars_by_source[g.source_index])
+            for g in glyphs
+            if g.source_index in chars_by_source
+        }
+    break_predecessors = (
+        _style_break_predecessors(glyphs, median_height, chars_by_source)
+        if styles_by_source and any(source is None and text.isspace() for text, source in parts)
+        else {}
+    )
 
     def flush() -> None:
         """提交同角色同字体样式片段，仅生成固定标签并转义原文。"""
@@ -393,14 +556,35 @@ def _render_styled_cell(
         active_parts = []
 
     previous_source = None
-    for text, source_index in parts:
+    for index, (text, source_index) in enumerate(parts):
+        if not text:
+            continue
+        if source_index is None and (preserve_font_styles or source_spacing) and text.isspace():
+            next_source = next(
+                (parts[j][1] for j in range(index + 1, len(parts)) if parts[j][0] and parts[j][1] is not None), None
+            )
+            is_break = previous_source in break_predecessors.get(next_source, ())
+            if not is_break and index + 1 < len(parts) and parts[index + 1][1] in source_spacing:
+                continue
+            if preserve_font_styles:
+                next_run = roles.get(next_source, "body"), styles_by_source.get(next_source, (False, False))
+                if not is_break and next_source is not None and next_run == (active_role, active_styles):
+                    active_parts.append(text)
+                else:
+                    flush()
+                    active_role, active_styles = "body", (False, False)
+                    rendered.append("<br>" if is_break else text)
+                previous_source = None
+                continue
+        if preserve_printed_spacing:
+            original = (chars_by_source or {}).get(source_index, {}).get("char")
+            if original in {"−", "–", "—", "’", "‘", "“", "”"}:
+                text = original
         role = roles.get(source_index, "body") if source_index is not None else "body"
-        styles = active_styles if source_index is None else (False, False)
-        if preserve_font_styles and chars_by_source is not None and source_index in chars_by_source:
-            char = chars_by_source[source_index]
-            styles = ("bold" in _char_font_styles(char), bool(_pdf_font_metadata(char)[1] & PDF_FONT_ITALIC_FLAG))
-        if (
-            chars_by_source is not None
+        styles = active_styles if source_index is None else styles_by_source.get(source_index, (False, False))
+        if (previous_source is not None and source_spacing.get(source_index)) or (
+            source_index not in source_spacing
+            and chars_by_source is not None
             and role == active_role == "body"
             and previous_source in chars_by_source
             and source_index in chars_by_source
@@ -412,7 +596,11 @@ def _render_styled_cell(
                 origins=origins,
             )
         ):
-            active_parts.append(" ")
+            if preserve_font_styles and (active_role, active_styles) != (role, styles):
+                flush()
+                rendered.append(" ")
+            else:
+                active_parts.append(" ")
         if role != active_role or styles != active_styles:
             flush()
             active_role = role
@@ -431,6 +619,7 @@ def render_native_table_html_with_scripts(
     *,
     _owned_script_inputs: tuple[Any, dict[int, int]] | None = None,
     preserve_font_styles: bool = False,
+    preserve_printed_spacing: bool = False,
 ) -> str:
     """为高置信原生表格恢复上下标，证据不足时返回原始 HTML。"""
 
@@ -538,7 +727,14 @@ def render_native_table_html_with_scripts(
                 )
                 for left, right in zip(glyphs, glyphs[1:])
             )
-    if not cell_roles and not has_missing_space and not preserve_font_styles:
+    semantic_style_cells = set()
+    if not preserve_font_styles:
+        semantic_style_cells = {
+            key
+            for key, glyphs in cell_glyphs.items()
+            if glyphs and _cell_has_internal_style_contrast(glyphs, result.text.median_glyph_height, chars_by_source)
+        }
+    if not (cell_roles or has_missing_space or preserve_font_styles or preserve_printed_spacing or semantic_style_cells):
         return result.html
     return serialize_native_table_html(
         result.rows,
@@ -551,8 +747,9 @@ def render_native_table_html_with_scripts(
             chars_by_source=chars_by_source,
             tight_bboxes=tight_bboxes,
             origins=origins,
-            preserve_font_styles=preserve_font_styles,
+            preserve_font_styles=preserve_font_styles or (cell.row, cell.col) in semantic_style_cells,
             _possible_space_indices=possible_space_indices,
+            preserve_printed_spacing=preserve_printed_spacing,
         ),
     )
 

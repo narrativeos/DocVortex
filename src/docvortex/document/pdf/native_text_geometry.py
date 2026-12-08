@@ -16,6 +16,7 @@ from .native_contracts import (
 )
 from .native_lifecycle import _try_close
 from .native_objects import _text_object_visibility
+from .raster import clamp_render_scale_to_max_edge
 from .text._contracts import Char
 from .text.dedup import deduplicate_chars
 from .text.extract import get_chars
@@ -49,9 +50,7 @@ def _restore_pdfium_surrogate_pairs(
 
 def _page_to_image(page: pdfium.PdfPage, scale: float, max_edge: int) -> PDFPageImage:
     """按原缩放与长边上限复制页面像素，并返回独立持有的图片。"""
-    long_edge_length = max(*page.get_size())
-    if (long_edge_length * scale) > max_edge:
-        scale = max_edge / long_edge_length
+    scale = clamp_render_scale_to_max_edge(scale, max(page.get_size()), max_edge)
 
     bitmap = None
     try:
@@ -72,6 +71,7 @@ def _extract_page_text_geometry(
     compact: bool = False,
     compact_only: bool = False,
     paint_page_reader=None,
+    uncertain_coverage=None,
     unicode_resolver: Callable[[pdfium.PdfTextPage, list[int]], dict[int, int]] | None = None,
 ) -> PDFPageTextGeometry | None:
     """在调用方持有的页面和锁内读取字符，使批量提取与独立接口共用实现。"""
@@ -84,7 +84,15 @@ def _extract_page_text_geometry(
         except Exception:
             pass
         visibility = (
-            _text_object_visibility(page, tuple(raw_page_bbox), page_rotation, paint_page_reader) if visible_only else None
+            _text_object_visibility(
+                page,
+                tuple(raw_page_bbox),
+                page_rotation,
+                paint_page_reader,
+                **({"uncertain_coverage": uncertain_coverage} if uncertain_coverage is not None else {}),
+            )
+            if visible_only
+            else None
         )
         textpage = page.get_textpage()
         unicode_fallback = partial(unicode_resolver, textpage) if unicode_resolver is not None else None

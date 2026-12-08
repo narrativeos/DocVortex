@@ -204,6 +204,16 @@ structure tree for supported semantics and reading order, with geometric Flash
 analysis for uncovered or rejected content. The same path accepts ordinary
 Tagged PDF files and PDFs declaring PDF/UA.
 
+When the tree places a figure after text printed below its numbered caption,
+Flash checks the page's XY-Cut++ order. It adopts that order if the caption
+uniquely identifies the figure and the other body blocks retain their relative
+order. Matching consecutive folios on adjacent pages can establish where a
+misplaced page number belongs.
+On a single-column page, an early footer can also make geometric text enter
+the middle of the wrong section. Flash can restore the printed order when the
+folio is confirmed across pages and the tagged paragraphs and geometric
+paragraphs each keep their own internal order.
+
 ```python
 import docvortex
 
@@ -221,7 +231,9 @@ figures, captions, links and formulas. `Title` uses `doc_title`, while `Hn` uses
 existing formula representation. Graphical formulas can use region images.
 
 The versioned `docvortex_pdf_structure` document extension retains source roles,
-heading levels, language, alternate text, attributes and final block paths.
+heading levels, language, alternate text, attributes and final block paths, and
+records `order_repairs` entries (`page_idx`, `action`) when deterministic
+reading-order repairs or non-PDF/UA single-page geometric fallbacks are applied.
 Diagnostics report rejected references, table spans and reading-order conflicts.
 Page selection reads structure from the original document and preserves original
 page identities. Result bundles carry the semantic output, extension and assets.
@@ -229,6 +241,17 @@ page identities. Result bundles carry the semantic output, extension and assets.
 `pdf_structure="off"` selects geometric parsing. An explicit `off` value on a
 non-PDF input reports `pdf_structure_invalid`. Code blocks on the structure path
 use declared language information or `txt`.
+
+For numbered algorithms recovered from a table candidate, Flash uses printed
+line numbers and glyph baselines to preserve statement boundaries, indentation
+and attached subscripts. For supported embedded Type 1 and Type 1C symbol
+fonts that lack a ToUnicode map, Flash can recover single characters from the
+actual font resource, character code and glyph name.
+
+A page-sized Form whose visible members are all confirmed discarded watermark
+rasters is excluded from figure detection. Independently drawn content such as
+QR codes can still be delivered as separate images, and a ruled table drawn
+entirely with outlines can retain its own cropped image.
 
 ## PDF classification and OCR requirements
 
@@ -299,6 +322,57 @@ Classification and metadata extraction do not start inference. The low-level
 text analysis, preserving explicit callers such as MinerU. Shared helpers that
 process supplied OCR results, such as table text projection, remain available
 and do not perform inference.
+
+To inspect native Flash PDF layout quality, call
+`model.predict(document, collect_layout_diagnostics=True)`. After prediction,
+`model.layout_page_confidences` contains one float per returned page in physical
+page order, and `model.layout_page_assessments` exposes the corresponding
+`PageLayoutAssessment` entries (`confidence`, `risk_points`, `domain_points`,
+`primary_domain`, and human-readable `reasons`). The heuristic confidence ranges
+from 0 to 1. A page with no scored conflicts receives 1.0. Callers choose how to
+use these scores.
+
+To score an alternative layout for one page, pass its raw model blocks to
+`docvortex.analyzers.pdf.assess_layout_page(blocks)`. Use the same normalized
+page coordinates as `PdfModel.predict()`. The function returns a
+`PageLayoutAssessment` from the block contents and geometry. It works after the
+PDF has closed. Native prediction can also use source evidence such as vector
+drawings and text ownership diagnostics.
+
+The scorer groups evidence into four orthogonal risk domains—`container_integrity`,
+`fragmentation`, `spatial_collision`, and `grouping_and_order`. Within each domain,
+only the strongest penalty applies; across domains, active penalties combine via
+Noisy-OR (`1 - prod(1 - p_d / 100)`) rounded to integer risk points.
+
+Grouping checks (`grouping_and_order`) inspect whether a tagged paragraph flattened
+distinct printed bullet items, whether program lines have become headings with
+detached closing braces, and whether rows of aligned labels and values remain
+outside a table next to its caption (up to 0.30). If a distant numbered footnote
+interrupts two parts of the same printed line and source paragraph, the
+reading-order penalty is 0.03 per interruption, up to 0.09.
+
+Spatial collisions (`spatial_collision`) combine nested-block intrusion and
+stratified cross-role overlap between independent top-level regions (capped at
+0.60):
+- Nested blocks inside a multi-line body paragraph score 0.15 per nested equation
+  or large inset (`>= 10%` of parent area) and 0.08 per smaller inset.
+- Top-level cross-role overlaps are weighted by conflict severity and pair count:
+  severe `image`/`table` overlap (`>= 45%` of the smaller box) scores 0.25,
+  while `equation_text`, `image_text`, `title_text`, and `text_in_text` scale
+  with overlap fraction and repeated pairs (combining across overlap kinds via
+  Noisy-OR). Captions attached to their figures, near-full-page backgrounds, and
+  text placed entirely on an image with no projected text are excluded.
+
+Structural fragmentation (`fragmentation`) and container checks
+(`container_integrity`) cover fragmented prose (0.03 per qualifying cut, up to
+0.60), overlapping or split display equations (0.60), table/grid fragmentation,
+aligned colored symbol matrices leaving uncovered rows (0.60), missing vector
+charts, large images absorbing a ruled table alongside independent prose, and
+high-precision layout diagnostics collected during the native pass
+(`TEXT_OWNERSHIP` at 0.60, `VISUAL_ROLE_CONFLICT` at 0.40, and major uncovered
+visual omissions `>= 15%` of page area up to `85%`, with native tables accepted
+as covering vector groups, at 0.40). `READING_BOUNDARY` remains diagnostic-only.
+Scores are heuristic and depend on the evidence available for that page.
 
 ## Page images and embedded assets
 
@@ -393,6 +467,177 @@ content requires an explicit opt-in:
 These protections apply to DocVortex export operations. Direct filesystem writes,
 such as `Path.write_bytes()` in the crop example, follow normal Python behavior
 and replace an existing file.
+
+## Prepare a long image as a multipage PDF
+
+The image preparation API can split a vertical screenshot into equal-width PDF
+pages with different heights. The default encoding retains the normalized source pixels and uses
+the target height-to-width ratio as a preference. Regions that cannot be split
+under the safety checks remain taller pages and are listed in the plan diagnostics.
+
+```python
+from pathlib import Path
+from docvortex.document.image_pagination import ImagePaginationOptions, prepare_image_pdf
+
+prepared = prepare_image_pdf(
+    Path("article.png").read_bytes(),
+    pagination=ImagePaginationOptions(),
+)
+Path("article.pages.pdf").write_bytes(prepared.pdf_bytes)
+Path("article.pagination.json").write_text(prepared.plan.to_json(), encoding="utf-8")
+print(prepared.plan.status, prepared.plan.page_count)
+```
+
+This operation prepares images for an OCR-capable downstream application; it does
+not run OCR. Keep the generated PDF with its plan so that later page and block
+lookups use the same page boundaries. Generated page numbers refer to the new PDF.
+
+`max_page_height_px` defaults to 3400 pixels. Set it to `None` to plan by
+aspect ratio alone. A `soft_split_in_tall_block` diagnostic identifies a selected
+low-texture interior band in an oversized region. Wide landscape images stay on one page.
+
+The default `encoding="auto"` embeds the original stream of a compatible, unrotated
+RGB baseline JPEG when pagination is unnecessary. Other inputs use lossless Flate RGB.
+Use `encoding="lossless"` to require Flate or `encoding="jpeg"` for lossy JPEG slices
+at quality 95 with full chroma resolution. The plan records the encoding used for replay.
+
+`ImagePaginationOptions(mode="none")` keeps one page using the selected encoding.
+Omitting `pagination` preserves the legacy single-page encoding.
+`PDFDocument.from_image(data, pagination=ImagePaginationOptions())` uses the same
+preparation logic. The `dpi` option controls the physical size of each page.
+`render_scale` and `render_max_edge` control rendering.
+
+Check `prepared.plan.status` and its diagnostics: `no_safe_partition` is a retained
+single page, not successful long-image pagination. Exceeding an explicit resource
+budget raises `ImagePaginationLimitError`. The original source is not overwritten;
+the direct `Path` writes in this example follow normal filesystem replacement rules.
+
+Oversized ruled tables may split at verified complete row boundaries. A
+`table_row_boundary` diagnostic records the original horizontal rule range; its
+pixels belong entirely to the next page. Headers and borders are not duplicated.
+Broken or ambiguous grids may still remain on a tall page, and downstream table
+continuation needs separate validation.
+
+The image planner also applies a limited preference to keep two or three aligned
+lines of accent-colored heading text with the following body line. This does not
+relax picture or pixel-boundary protection. It is not a general semantic layout
+classifier: continuous columns, image captions and complex infographic panels
+still need separate quality review.
+
+For a PDF that wraps one full-page image, use the separate, explicit adapter:
+
+```python
+from docvortex.document.image_pagination import prepare_single_image_pdf
+
+adapted = prepare_single_image_pdf(
+    Path("scan.pdf").read_bytes(),
+    pagination=ImagePaginationOptions(),
+)
+if adapted.status == "prepared":
+    Path("scan.pages.pdf").write_bytes(adapted.pdf_bytes)
+    print(adapted.source_pdf_sha256, adapted.source_image_sha256)
+else:
+    print(adapted.reason)  # pdf_bytes still contains the original PDF
+```
+
+The adapter accepts one image covering the entire MediaBox, including an offset
+origin and page rotations of 90, 180 or 270 degrees. It applies the page rotation
+to the extracted pixels before planning. RGB/gray JPEG and Flate streams are
+supported, including 8-bit PNG predictors 10 through 15. A single filter name
+takes a parameter dictionary. A one-element filter array takes a matching
+parameter array. Graphics states must
+preserve the opaque image appearance. RGB ICC profiles require matching image
+and PDF color interpretation and Perceptual rendering intent. Partial crops,
+masks, additional drawings and unsupported states return `not_applicable`.
+Malformed streams and exhausted budgets raise errors.
+
+Explicit lossless preparation retains valid RGB ICC profiles and records their
+identity in the plan. The source PDF identity and image-to-page matrix remain
+separate from the extracted image's plan and generated page numbers.
+
+To rebuild a lossless result from an archived plan, load it with
+`ImagePaginationPlan.from_dict(...)` and call
+`replay_image_pdf(original_image_bytes, plan=saved_plan)`. This checks the original
+bytes, normalized pixels and recorded color profile, then uses the saved cuts
+without invoking the current planner. For adapted PDFs, archive
+`adapted.source_image_bytes` too, or retain the generated PDF directly.
+
+## Paginate long pages within a PDF
+
+After document preflight, `prepare_long_page_pdf` checks the visible aspect
+ratio of each source page.
+A page is eligible when its height exceeds `1.5 * target_aspect_ratio * width`.
+In `auto` and `vector` modes, an ordinary-aspect page can also qualify if it
+contains a single letterboxed image. The upright image must be at least 400
+pixels wide and exceed the same height-to-width threshold. When extraction
+succeeds and the image can be split, `extract_image` paginates that image.
+Other ordinary pages pass through in their original order. If no page qualifies,
+the adapter returns the original bytes with `reason="not_long"`.
+
+```python
+from pathlib import Path
+from docvortex.document.image_pagination import ImagePaginationOptions
+from docvortex.document.pdf_pagination import prepare_long_page_pdf
+
+prepared = prepare_long_page_pdf(
+    Path("article.pdf").read_bytes(),
+    pagination=ImagePaginationOptions(),
+)
+if prepared.status == "prepared":
+    Path("article.pages.pdf").write_bytes(prepared.pdf_bytes)
+    for page in prepared.page_mappings:
+        print(page.output_page_index, page.source_page_index, page.source_y_range_pt, page.strategy)
+else:
+    print(prepared.reason)
+```
+
+| Strategy | Output |
+| --- | --- |
+| `extract_image` | The adapter paginates the upright pixels of a full-page or eligible letterboxed image at the configured DPI. |
+| `vector_split` | Each slice retains its own native text and intersecting paths and images. Slices share the source fonts and image resources. |
+| `render_page` | PDFium renders bounded strips including visible annotations, up to the configured DPI and `render_max_width` (default 1440). Text on these pages requires OCR. |
+| `passthrough` | The source page is copied into the combined document. |
+
+The default `native_strategy="auto"` tries image extraction first, then vector
+slicing. It first checks for original page boundaries in stitched Forms. When
+those boundaries are unavailable or fail verification, it plans vector cuts
+on an RGB analysis image up to 768 pixels wide.
+Native character and local graphic bounds protect cuts. Larger headings can bind
+to the next line in the same column. A text-enclosing background can span a cut.
+
+The vector path checks the size of each output page, compares character identity,
+multiplicity and position against the original, and renders the final slice.
+Text inside a Form XObject that crosses a cut, unsupported drawing operations,
+annotation appearances or a failed vector check can trigger striped rendering.
+`vector_fallback_reason` records the cause. Vector slices carry drawing content.
+Archive the source PDF to retain its
+links, structure tree and document-level navigation.
+
+Use `native_strategy="raster"` to render directly after checking content stream
+counts and byte limits.
+Use `native_strategy="vector"` to require extraction or verified vectors.
+If a long page requires raster fallback in strict mode, the whole input is
+returned with `reason="vector_split_unsupported"`. The adapter also returns the
+original bytes for encrypted PDFs, documents with a non-null `/AcroForm` or
+`/Perms` catalog entry, and documents with a long page whose `/UserUnit` differs
+from 1. For documents with `/OCProperties`, simple all-ON default layers allow
+vector splitting. Complex layer configurations require `render_page` in `auto`
+mode and return the original bytes in `vector` mode. Resource exhaustion raises
+`ImagePaginationLimitError`.
+
+`page_mappings` uses zero-based page and slice indices and half-open y intervals
+in points measured down from the visible top of the original page. The overall
+strategy is `mixed` when split pages use different strategies. For multipage
+inputs use the mapping and `output_page_count`. For single-page inputs, `plan`
+records the cuts in analysis pixels. Image extraction and whole-page rendering
+expose `source_image_bytes` for `replay_image_pdf`. When the full-resolution
+bitmap exceeds `max_source_pixels`, DocVortex plans at up to 768 pixels wide
+and renders each slice at the output resolution. For these slices and for vector
+output, archive `pdf_bytes` and its mapping.
+
+`PDFDocument(pdf_bytes, pagination=ImagePaginationOptions())` prepares the PDF
+before exposing its page count, bytes and text. Read `document.pagination_result`
+for the source mapping. Omitting `pagination` reads the source PDF directly.
 
 ## Read metadata without parsing the body
 

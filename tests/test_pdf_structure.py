@@ -451,6 +451,25 @@ def test_cross_page_table_projects_rowspans_and_preserves_identity():
         assert all(cell["rowspan"] == "1" for cell in soup.find_all("td"))
 
 
+def test_interleaved_tagged_table_keeps_physical_fragments():
+    """真实结构树中的交错 A、B、A 不能用 bool 让 A 续片误接到 B。"""
+    builder = TaggedPdfBuilder(2)
+    first = builder.node("TR", [builder.node("TD", [builder.text("A first")])])
+    continued = builder.node("TR", [builder.node("TD", [builder.text("A next", page=1)], page=1)], page=1)
+    table_a = builder.node("Table", [first, continued])
+    table_b = builder.node("Table", [builder.node("TR", [builder.node("TD", [builder.text("B only", y=200)])])])
+    result = docvortex.parse(builder.finish([table_a, table_b]))
+
+    assert [len(page.blocks) for page in result.middle_json.pages] == [2, 1]
+    assert result.middle_json.pages[1].blocks[0].continues_prev is None
+    output = render(result.middle_json, "html").content.decode()
+    from bs4 import BeautifulSoup
+
+    tables = BeautifulSoup(output, "html.parser").find_all("table")
+    assert len(tables) == 3
+    assert [table.get_text(strip=True) for table in tables] == ["A first", "B only", "A next"]
+
+
 def test_link_objr_and_explicit_span_styles():
     """OBJR 注释关联输出超链接，结构样式属性保留为现有行内样式。"""
     builder = TaggedPdfBuilder()
@@ -512,6 +531,21 @@ def test_reading_order_conflict_is_checked_on_original_before_selection():
         assert result.model_json.pages == baseline.model_json.pages
         assert result.middle_json.extensions["docvortex_pdf_structure"]["used"] is False
         assert any(item.code == "pdf_structure_order_conflict" for item in result.diagnostics)
+
+
+def test_declared_pdf_ua_is_immune_to_unverified_order_conflict():
+    """声明 PDF/UA 的文档不因跨页回挂被当作未验证标签树整档回退。"""
+    from docvortex.analyzers.native.pdf.tagged import _unverified_order_conflict
+    from docvortex.document.pdf.structure import ContentReference, PDFStructure, StructureNode
+
+    nodes = tuple(
+        StructureNode(f"p{i}", "P", "P", i, page_index, (ContentReference(page_index, f"page:{page_index}", i),))
+        for i, page_index in enumerate((0, 1, 2, 0))
+    )
+    non_ua = PDFStructure(nodes, (), declared_ua=None)
+    ua = PDFStructure(nodes, (), declared_ua="1")
+    assert _unverified_order_conflict(non_ua, non_ua.page_membership()) == 0
+    assert _unverified_order_conflict(ua, ua.page_membership()) is None
 
 
 def test_structure_analysis_cleanup_on_success_and_failure():
@@ -668,3 +702,78 @@ def test_graphic_isolation_retains_artifact_background():
     with Image.open(BytesIO(result.assets[path])) as image:
         pixels = np.asarray(image)
         assert np.any(pixels < 20) and np.any(pixels > 235)
+
+
+@pytest.mark.parametrize("pattern,reason", [
+    ("bullets", "stacked_list_items"), ("numbers", "stacked_list_items"),
+    ("heading", "standalone_heading"), ("large", "standalone_heading"), ("short_tail", "repeated_paragraph_gaps"), ("toc", "toc_dot_leaders"), ("gaps", "repeated_paragraph_gaps"),
+    ("ordinary", None), ("columns", None), ("run_in", None), ("citations", None), ("replacement", None), ("explicit", None),
+])
+def test_tagged_paragraph_releases_only_proven_flattened_segments(pattern, reason):
+    """真实结构流中核对连续文字片段的认领、显式边界和同段图表的存活。"""
+    from docvortex.analyzers.native.pdf.tagged import prepare_tagged_analysis
+
+    builder = TaggedPdfBuilder()
+    builder.font.get_object()[NameObject("/Encoding")] = NameObject("/WinAnsiEncoding")
+    fonts = builder.pages[0]["/Resources"]["/Font"]
+    fonts[NameObject("/F2")] = builder.writer._add_object(
+        pdf_dictionary(Type=NameObject("/Font"), Subtype=NameObject("/Type1"), BaseFont=NameObject("/Helvetica-Bold"))
+    )
+    refs = []
+    for i in range(12):
+        x, y = 15, 375 - 14 * i
+        text = f"Records from sample {i} remain available"
+        if pattern == "columns":
+            x, y = (15 if i < 6 else 156), 360 - 20 * (i % 6)
+            text = f"Valid milliliter vial label {i}"
+        if pattern in {"bullets", "numbers", "explicit", "replacement"} and i in {1, 3}:
+            text = ("MARK" if pattern == "bullets" else f"{1 if i == 1 else 2}.") + " " + text
+        if pattern == "short_tail" and i in {2, 5}:
+            text = "Part complete."
+        if pattern == "citations" and i in {2, 4}:
+            text = f"{44 + i // 2}). " + text
+        if pattern == "toc":
+            text += " ........ " + str(i + 1)
+        if pattern == "gaps":
+            y -= 18 * (int(i >= 3) + int(i >= 7))
+        if pattern in {"heading", "run_in"} and i == 2:
+            refs.append(builder.text("Sampling", x=x, y=y))
+            stream = builder.commands[0]
+            pos = stream.rindex(b"/F1")
+            stream[pos:pos + 3] = b"/F2"
+            if pattern == "heading":
+                continue
+            x += 62
+        ref = builder.text(text, x=x, y=y)
+        if pattern == "large" and i == 2:
+            stream = builder.commands[0]
+            pos = stream.rindex(b"12 Tf")
+            stream[pos:pos + 2] = b"16"
+        if pattern == "bullets":
+            builder.commands[0] = builder.commands[0].replace(b"MARK", b"\\225")
+        if pattern == "explicit" and i == 4:
+            ref = builder.node("Span", [ref], actual="Author\nline break")
+        refs.append(ref)
+    cell = builder.node("TD", [builder.text("Kept cell", y=125)])
+    table = builder.node("Table", [builder.node("TR", [cell])])
+    figure = builder.node("Figure", [builder.figure(y=65)], alt="Kept figure")
+    tail = builder.text("Kept trailing segment", y=35)
+    node = builder.node("P", [*refs, table, figure, tail], actual="Author replacement" if pattern == "replacement" else None)
+    with PDFDocument(builder.finish([node])) as doc:
+        tagged = prepare_tagged_analysis(doc, collect_layout_diagnostics=True)
+        assert tagged.complete
+        diagnostics = [d for d in tagged.diagnostics if d.code == "pdf_structure_flattened_p_fallback"]
+        if not reason:
+            assert not diagnostics and not tagged.released_flattened_text
+            return
+        assert len(diagnostics) == 1 and diagnostics[0].message.endswith(reason)
+        released = tagged.released_flattened_text[0]
+        assert released.isdisjoint(tagged.claimed[0])
+        assert released | tagged.claimed[0] == {obj.index for obj in tagged.pages[0].objects}
+        assert [b["type"] for b in tagged.blocks[0]] == ["table", "image", "text"]
+        assert block_text(tagged.blocks[0][-1]).strip() == "Kept trailing segment"
+        blocks = tagged.predict()[0]
+        assert [b["type"] for b in blocks if "_pdf_structure" in b] == ["table", "image", "text"]
+        recovered = [b for b in blocks if "_pdf_structure" not in b]
+        assert any(b["type"] == ("index" if pattern == "toc" else "text") for b in recovered)
+        assert not any(d.code == "pdf_layout_text_ownership" for d in tagged.layout_diagnostics)

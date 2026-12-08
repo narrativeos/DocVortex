@@ -7,7 +7,7 @@ import re
 import statistics
 import unicodedata
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Mapping, Sequence
 
 from ....document.pdf._document import PDFDocument, PDFDrawingLine
@@ -59,6 +59,136 @@ class _NativeVisualResplit:
 
     source: _LineItem
     members: tuple[_LineItem, ...]
+
+
+def _contains_stacked_fraction(members, rules, em):
+    """短横线两侧均有同列字形时保留二维分式，不把上下两层投影成同行数字。"""
+    bounds = _bbox_union_many([line.ink_bbox or line.bbox for line in members])
+    for rule in rules:
+        left, top, right, bottom = rule.bbox
+        if rule.orientation != "horizontal" or not (bounds[0] <= left < right <= bounds[2] and bounds[1] < top < bounds[3]):
+            continue
+        glyphs = [
+            box
+            for line in members
+            for char in line.chars
+            if char.get("char", "").strip() and (box := char.get("tight_bbox")) and left <= (box[0] + box[2]) / 2 <= right
+        ]
+        if any(0 <= top - box[3] < em for box in glyphs) and any(0 <= box[1] - bottom < em for box in glyphs):
+            return True
+    return False
+
+
+def _terminal_marker_host(marker, lines, containers, page_size, rules):
+    """以重复的正文右缘确认结束符；行尾有上下标时按源顺序验证整条紧邻字带。"""
+    glyphs = [c for c in marker.chars if c.get("char", "").strip()]
+    if len(glyphs) != 1 or glyphs[0]["char"] != "▲" or marker.visual_row_id is None:
+        return None
+    box = marker.ink_bbox or marker.bbox
+    em = max(box[3] - box[1], marker.effective_height)
+    peers = []
+    for line in lines:
+        ink = line.ink_bbox or line.bbox
+        if line is not marker and not line.angle and min(ink[3], box[3]) > max(ink[1], box[1]):
+            peers.append(line)
+    if not peers or any(line.bbox[2] > box[0] for line in peers):
+        return None
+    last = max(peers, key=lambda line: line.bbox[2])
+    if last.visual_row_id != marker.visual_row_id:
+        return None
+    prose = [
+        line
+        for line in lines
+        if line is not last
+        and not line.angle
+        and abs(line.bbox[2] - marker.bbox[2]) <= 1.5 * em
+        and len(re.findall(r"\b[A-Za-z]{3,}\b", line.text)) >= 3
+    ]
+    if not prose:
+        return None
+    members = [last]
+    # 短标点或末尾数学片段本身不能作正文宿主，须向左还原有实词且连续的完整印刷行。
+    if len(re.findall(r"\b[A-Za-z]{3,}\b", last.text)) < 2 or last.baseline is None:
+        by_source = {line.source_index: line for line in peers}
+        while (previous := by_source.get(members[0].source_index - 1)) is not None:
+            left, right = previous.ink_bbox or previous.bbox, members[0].ink_bbox or members[0].bbox
+            if not -em <= right[0] - left[2] <= em or left[0] > right[0] + em:
+                break
+            members.insert(0, previous)
+    first = members[0]
+    if any(line.semantic_type for line in members) or first.baseline is None:
+        return None
+    if not box[1] - 0.25 * em <= first.baseline <= box[3] + 0.3 * em:
+        return None
+    words = re.findall(r"\b[A-Za-z]{2,}\b", " ".join(line.text for line in members))
+    if not any(len(word) >= 3 for word in words):
+        return None
+    same_lane = [line for line in prose if abs(line.bbox[0] - first.bbox[0]) <= 2 * em]
+    if len(members) > 1:
+        if (
+            not same_lane
+            or _contains_stacked_fraction(members, rules, em)
+            or not re.match(r"[A-Za-z]{2,}\s", first.text)
+            or len(words) < 2
+            or any((line.ink_bbox or line.bbox)[3] - (line.ink_bbox or line.bbox)[1] > 2.0 * em for line in members)
+        ):
+            return None
+    elif len(words) < 3 or re.search(r"[=∈≤≥]", first.text):
+        # 单词尾行必须与紧邻前文构成续句；含运算符的独立尾句还须有齐栏的小写句首。
+        previous_prose = any(0 < first.bbox[1] - line.bbox[1] < 3 * em for line in prose)
+        begins_in_prose = first.text[:1].islower() and re.match(r"[a-z]{2,}\s", first.text)
+        if not same_lane or not (previous_prose or (len(words) >= 2 and begins_in_prose)):
+            return None
+    elif not any(line.bbox[0] <= first.bbox[0] + 2 * em for line in prose):
+        return None
+    combined = _bbox_union_many([marker.bbox, *(line.bbox for line in members)])
+    if any(
+        min(combined[2], b[2]) > max(combined[0], b[0]) and min(combined[3], b[3]) > max(combined[1], b[1]) for b in containers
+    ):
+        return None
+    if len(members) == 1:
+        return first, members
+    from .line_merging import _merge_same_baseline_group
+
+    merged = _merge_same_baseline_group(list(range(len(members))), members, [line.bbox for line in members], page_size)
+    return merged, members
+
+
+def terminal_triangle_rows(lines, containers, page_size, rules=()):
+    """以原始字形确认结束行，保留独立印刷位置给后续公式栏带与分量推断。"""
+    rows = {}
+    for marker in lines:
+        if marker.angle or marker.text.strip() != "▲":
+            continue
+        result = _terminal_marker_host(marker, lines, containers, page_size, rules)
+        if result is None:
+            continue
+        host, members = result
+        indices = frozenset(line.source_index for line in (*members, marker))
+        if any(indices & previous for previous in rows):
+            continue
+        host = replace(host, chars=list(host.chars))
+        host.ink_bbox = _bbox_union(host.ink_bbox or host.bbox, marker.ink_bbox or marker.bbox)
+        host.source_bbox = _bbox_union(host.source_bbox or host.bbox, marker.source_bbox or marker.bbox)
+        host.bbox = _bbox_union(host.bbox, marker.bbox)
+        host.text = host.text.rstrip() + " ▲"
+        host.chars.extend(marker.chars)
+        host.paragraph_terminal = True
+        rows[indices] = host
+    return rows
+
+
+def replace_terminal_rows(lines, rows):
+    """仅替换给定的已核实源成员，保留其他候选用于后续公式布局。"""
+    replacements = {host.source_index: host for host in rows.values()}
+    consumed = set().union(*rows)
+    if not replacements:
+        return lines
+    return [
+        replacements.get(line.source_index, line)
+        for line in lines
+        if line.source_index in replacements or line.source_index not in consumed
+    ]
 
 
 def _native_diagonal_glyph(char: dict[str, Any], page_rotation: int, *, _allow_space: bool = False) -> tuple | None:
@@ -226,6 +356,71 @@ def _filter_native_direction_pdf_lines(pdf_lines: Sequence[dict[str, Any]], page
         if spans:
             output.append(_build_pdftext_child_line(line, spans, _pdftext_angle_degrees(spans[0].get("rotation"))))
     return output
+
+
+def _deduplicate_overprinted_neighbors(chars, lines):
+    """负字号粗体的细字可能漏过去重；以紧随它的已去重字的各层原始索引验证。"""
+    # 限于同一视觉行中“叠印残笔 + 汉字尾词”的断行；正常的段末标点继续原样物化。
+    repeated = {
+        c["char_idx"]
+        for run, tail in zip(lines, lines[1:])
+        if run.split_from_row
+        and not run.angle
+        and run.visual_row_id == tail.visual_row_id
+        and re.fullmatch(r"([\u3400-\u9fff])(?:\s*\1)+", run.text.strip())
+        and re.fullmatch(r"[\u3400-\u9fff]{1,2}", tail.text.strip())
+        and tail.bbox[0] >= run.bbox[2]
+        for c in run.chars
+        if not c.get("is_generated")
+    }
+    if not repeated:
+        return chars
+    witnesses = [
+        c
+        for c in chars
+        if len(c.get("source_indices", ())) >= 3
+        and (c.get("font") or {}).get("size", 0) < 0
+        and any(i - 1 in repeated for i in c["source_indices"])
+    ]
+    if not witnesses:
+        return chars
+    indexed = {c["char_idx"]: c for c in chars}
+    removed = set()
+    replacements = {}
+    for witness in witnesses:
+        previous = [indexed.get(i - 1) for i in witness["source_indices"]]
+        if any(c is None or c.get("is_generated") for c in previous):
+            continue
+        first = previous[0]
+        if not re.fullmatch(r"[\u3400-\u9fff]", first["char"]) or not first.get("tight_bbox"):
+            continue
+        box = first["tight_bbox"]
+        tolerance = 0.05 * (box[2] - box[0])
+        if all(
+            c["char"] == first["char"]
+            and c.get("font") == first.get("font") == witness.get("font")
+            and c.get("tight_bbox")
+            and max(abs(a - b) for a, b in zip(c["tight_bbox"], box)) <= tolerance
+            for c in previous
+        ):
+            replacements[first["char_idx"]] = dict(
+                first, source_indices=tuple(i for c in previous for i in c.get("source_indices", (c["char_idx"],)))
+            )
+            for duplicate in previous[1:]:
+                removed.add(duplicate["char_idx"])
+                # PDFium 回跳去重印行首时生成的逆向空格随该副本一起消失。
+                space = indexed.get(duplicate["char_idx"] - 1)
+                if (
+                    space
+                    and space.get("is_generated")
+                    and space["char"] == " "
+                    and space.get("origin")
+                    and space["origin"][0] < box[0]
+                ):
+                    removed.add(space["char_idx"])
+    if not removed:
+        return chars
+    return [replacements.get(c["char_idx"], c) for c in chars if c["char_idx"] not in removed]
 
 
 def _build_native_line_items_from_chars(
@@ -1085,6 +1280,78 @@ def _merge_native_inline_scripts(
     output = [line for index, line in enumerate(lines) if index not in consumed_small_indices]
     output.sort(key=lambda item: (item.visual_row_id if item.visual_row_id is not None else math.inf, item.run_index))
     return output
+
+
+def attach_interior_scripts(lines, page_size):
+    """利用实际字形空槽和基线偏移，把孤立小标记插入唯一的单字母变量后。"""
+    singles = [
+        line
+        for line in lines
+        if line.angle == 0 and not line.semantic_type and len(line.chars) == 1 and len(line.text) == 1 and line.text.isalpha()
+    ]
+    consumed = set()
+    for small in singles:
+        glyph = small.chars[0]
+        if not glyph.get("origin") or glyph.get("char_idx") is None or glyph.get("char") != small.text:
+            continue
+        slots = []
+        for base in lines:
+            if (
+                base.angle
+                or base.semantic_type
+                or base.formula_candidate_only
+                or not base.effective_height
+                or not base.bbox[0] < small.bbox[0] < base.bbox[2]
+                or not base.bbox[1] < glyph["origin"][1] < base.bbox[3]
+                or not 0.45 <= small.effective_height / base.effective_height <= 0.78
+            ):
+                continue
+            for i, char in enumerate(base.chars[:-2]):
+                letter = char["char"]
+                if (
+                    len(letter) != 1
+                    or not letter.isalpha()
+                    or not char.get("origin")
+                    or (i and not base.chars[i - 1]["char"].isspace())
+                    or not base.chars[i + 1]["char"].isspace()
+                    or not 0 <= small.bbox[0] - char["bbox"][2] <= 1
+                    or small.bbox[2] > base.chars[i + 2]["bbox"][0]
+                    or not 0.18 <= abs(glyph["origin"][1] - char["origin"][1]) / base.effective_height <= 0.6
+                ):
+                    continue
+                # 正体大写变量须有同一基线的正常字号因子佐证，防止误配普通首字母。
+                italic = (char.get("font") or {}).get("flags", 0) & 64
+                if not italic and not (
+                    letter.isupper()
+                    and any(
+                        other is not small
+                        and other.text == small.text
+                        and 0 <= other.bbox[0] - base.bbox[2] <= 3 * base.effective_height
+                        and abs(other.effective_height - base.effective_height) < 0.12 * base.effective_height
+                        and other.chars[0].get("origin")
+                        and abs(other.chars[0]["origin"][1] - char["origin"][1]) < 0.1 * base.effective_height
+                        for other in lines
+                        if other.chars and other.angle == 0
+                    )
+                ):
+                    continue
+                if _normalize_native_run_text("".join(c["char"] for c in base.chars)) == base.text:
+                    slots.append((base, i + 1))
+        if len(slots) != 1:
+            continue
+        base, index = slots[0]
+        if any(c.get("char_idx") == glyph["char_idx"] for c in base.chars):
+            continue
+        role = "sub" if glyph["origin"][1] > base.chars[index - 1]["origin"][1] else "sup"
+        base.interior_scripts += ((glyph["char_idx"], role),)
+        base.chars.insert(index, glyph)
+        base.text = _normalize_native_run_text("".join(c["char"] for c in base.chars))
+        base.bbox = _bbox_union(base.bbox, small.bbox)
+        if base.ink_bbox and small.ink_bbox:
+            base.ink_bbox = _bbox_union(base.ink_bbox, small.ink_bbox)
+        _fill_native_typography(base, page_size)
+        consumed.add(id(small))
+    return [line for line in lines if id(line) not in consumed]
 
 
 def _normalize_pdftext_angle(value: Any) -> int:

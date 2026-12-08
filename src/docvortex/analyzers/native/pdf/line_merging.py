@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from .layout_evidence import build_layout_evidence
+from .layout_diagnostics import combined_line_ranges
 
 import re
 from bisect import bisect_right
@@ -31,7 +32,10 @@ def _inherit_unanimous_structural_membership(merged: _LineItem, members: list[_L
     """同行片段共享明确段组或标题带时传递归属；不同归属不能由合并操作猜测。"""
     if not members:
         return
+    if any(line.layout_glyph_ranges for line in members):
+        merged.layout_glyph_ranges = combined_line_ranges(members)
     ordered = sorted(members, key=lambda line: line.bbox[0])
+    merged.edge_fonts = (ordered[0].edge_fonts[0], ordered[-1].edge_fonts[1])
     # 悬挂序号与标签合成同行时，传递标签释放字符前冻结的真实左缘。
     if (
         len(ordered) == 2
@@ -588,6 +592,14 @@ def _merge_post_semantic_text_runs(
             second_line = lines[second_index]
             if _caption_crosses_left_text([first_line, second_line]):
                 continue
+            if abs(first_line.source_index - second_line.source_index) > 1 and (
+                first_line.paragraph_terminal
+                and first_line.text.endswith("▲")
+                or second_line.paragraph_terminal
+                and second_line.text.endswith("▲")
+            ):
+                # 末行前还有未合并的源片段（例如分母），不能先连接两端而把该成员排到结束符后面。
+                continue
             if second_line.semantic_type is not None or first_line.angle != second_line.angle:
                 continue
             if first_line.formula_candidate_only != second_line.formula_candidate_only:
@@ -934,6 +946,47 @@ def _bullet_body_typography_member(members: list[_LineItem]) -> _LineItem | None
     if len(re.findall(r"[A-Za-z]{2,}|[\u3400-\u9fff]", body.text)) < 2:
         return None
     return body
+
+
+def script_seam_rows(lines, page_size):
+    """从相交区域的上下标字形证明跨栏的同基线续行，保留原行供全页分栏。"""
+    rows = {}
+    eligible = sorted(
+        (
+            line
+            for line in lines
+            if line.angle == 0 and line.baseline is not None and line.semantic_type is None and not line.formula_candidate_only
+        ),
+        key=lambda line: line.baseline,
+    )
+    for index, first in enumerate(eligible):
+        for second in eligible[index + 1 :]:
+            delta = second.baseline - first.baseline
+            if delta > 2:
+                break
+            left, right = sorted((first, second), key=lambda line: line.bbox[0])
+            height = max(left.effective_height, right.effective_height)
+            start, end = right.bbox[0], left.bbox[2]
+            if delta >= 0.12 * height or not 0.1 * height < end - start < 2 * height:
+                continue
+            if (
+                len(re.findall(r"\b[A-Za-z]{3,}\b", left.text)) < 3
+                or len(re.findall(r"[A-Za-z]{2,}", right.text)) < 2
+                or not re.search(r"\b[A-Za-z]{4,}\b", right.text)
+            ):
+                continue
+            layers = [
+                [
+                    c["origin"][1] - line.baseline
+                    for c in line.chars
+                    if c.get("origin") and c["char"].strip() and start - 0.1 <= c["origin"][0] < end
+                ]
+                for line in (left, right)
+            ]
+            if layers[0] and layers[1] and max(layers[0]) < -0.18 * height and min(layers[1]) > 0.18 * height:
+                key = (left.source_index, left.text, right.source_index, right.text)
+                rows[key] = _merge_same_baseline_group([0, 1], [left, right], [left.bbox, right.bbox], page_size)
+    return rows
 
 
 def _merge_same_baseline_group(
