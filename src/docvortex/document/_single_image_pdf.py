@@ -16,6 +16,7 @@ from .image_pagination import (
     ImagePaginationLimitError,
     ImagePaginationOptions,
     PreparedSingleImagePdf,
+    _MAX_MONOLITHIC_PIXELS,
     _rgb_icc_profile,
     _prepare_image_pdf,
 )
@@ -23,6 +24,10 @@ from .image_pagination import (
 
 class _NotApplicable(Exception):
     """表示结构超出窄适配范围，与损坏输入和资源耗尽区分。"""
+
+
+class _MalformedSingleImagePdf(ValueError):
+    """标记单图探测中的 PDF 结构错误，供长页入口保留可读原件。"""
 
 
 def _entry(dictionary, key, default=None):
@@ -299,6 +304,8 @@ def _extract_image(
         raise ValueError("Invalid PDF image dimensions")
     if width * height > options.max_source_pixels:
         raise ImagePaginationLimitError("PDF image exceeds max_source_pixels")
+    if width * height > _MAX_MONOLITHIC_PIXELS:
+        raise _NotApplicable("image_exceeds_in_memory_pixel_budget")
     if not math.isclose(matrix[0], matrix[3] * width / height, rel_tol=1e-6, abs_tol=1e-3 if allow_letterboxed else 0):
         raise _NotApplicable("nonuniform_image_scale")
     color = image["/ColorSpace"]
@@ -326,7 +333,7 @@ def _extract_image(
             if decoded.info.get("icc_profile") != profile:
                 raise _NotApplicable("jpeg_pdf_color_profile_mismatch")
             if profile is not None:
-                _rgb_icc_profile(decoded)
+                _rgb_icc_profile(profile)
         return payload
     pixels = (
         _predicted_pixels(image, width, height, len(mode))
@@ -338,7 +345,7 @@ def _extract_image(
     with Image.frombytes(mode, (width, height), pixels) as decoded, BytesIO() as encoded:
         if profile is not None:
             decoded.info["icc_profile"] = profile
-            _rgb_icc_profile(decoded)
+            _rgb_icc_profile(profile)
         decoded.save(encoded, format="PNG", icc_profile=profile)
         return encoded.getvalue()
 
@@ -398,19 +405,19 @@ def _prepare_page(
             with Image.open(BytesIO(payload)) as decoded, decoded.transpose(transpose[rotation]) as upright, BytesIO() as png:
                 upright.save(png, format="PNG", icc_profile=decoded.info.get("icc_profile"))
                 payload = png.getvalue()
-        prepared = _prepare_image_pdf(
-            payload, pagination=options, intent=_entry(image, "/Intent", intent) if allow_letterboxed else "/Perceptual"
-        )
-        return PreparedSingleImagePdf(
-            status="prepared",
-            pdf_bytes=prepared.pdf_bytes,
-            source_pdf_sha256=identity,
-            plan=prepared.plan,
-            source_image_sha256=hashlib.sha256(payload).hexdigest(),
-            source_image_bytes=payload,
-            source_matrix=matrix,
-        )
+        image_intent = _entry(image, "/Intent", intent) if allow_letterboxed else "/Perceptual"
     except _NotApplicable as exc:
         return PreparedSingleImagePdf(status="not_applicable", pdf_bytes=pdf_bytes, source_pdf_sha256=identity, reason=str(exc))
     except (PdfReadError, KeyError, IndexError, TypeError, AttributeError) as exc:
-        raise ValueError("Malformed single-image PDF input") from exc
+        raise _MalformedSingleImagePdf("Malformed single-image PDF input") from exc
+
+    prepared = _prepare_image_pdf(payload, pagination=options, intent=image_intent)
+    return PreparedSingleImagePdf(
+        status="prepared",
+        pdf_bytes=prepared.pdf_bytes,
+        source_pdf_sha256=identity,
+        plan=prepared.plan,
+        source_image_sha256=hashlib.sha256(payload).hexdigest(),
+        source_image_bytes=payload,
+        source_matrix=matrix,
+    )
