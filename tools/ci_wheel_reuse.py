@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 import sys
 import zipfile
 
@@ -88,6 +89,19 @@ def verified_manifest(directory: Path) -> dict:
     return manifest
 
 
+def same_wheel_uri(recorded_url: str, wheel: Path) -> bool:
+    """uv 在 direct_url.json 中原样记录本地 wheel 路径（'+' 不转义），而
+    Path.as_uri() 会把它写成 %2B 等百分号编码；只比较 scheme、主机和解码后的
+    路径，避免版本号带 +narrative 时安装校验假阳性失败。"""
+    recorded = urlsplit(recorded_url or "")
+    expected = urlsplit(wheel.resolve().as_uri())
+    return (
+        recorded.scheme == expected.scheme
+        and recorded.netloc == expected.netloc
+        and unquote(recorded.path) == unquote(expected.path)
+    )
+
+
 def verify_installed_payload(directory: Path) -> dict:
     """逐文件核对安装后的产品源码、资源和扩展，拒绝 editable、错误缓存或其他 wheel。"""
     manifest = verified_manifest(directory)
@@ -99,7 +113,7 @@ def verify_installed_payload(directory: Path) -> dict:
     if (
         "dir_info" in direct
         or "archive_info" not in direct
-        or direct.get("url") != (directory / manifest["wheel"]["filename"]).resolve().as_uri()
+        or not same_wheel_uri(direct.get("url", ""), directory / manifest["wheel"]["filename"])
         or recorded_hash is not None
         and recorded_hash != manifest["wheel"]["sha256"]
     ):
