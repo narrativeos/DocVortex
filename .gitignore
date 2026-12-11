@@ -30,5 +30,7 @@ build/
 
 # Optional Rust extension and compiler artifacts
 /target/
+# 本机专属 cargo 偏好（orca.yaml setup 生成，不进 CI）
+.cargo/config-include.toml
 *.so
 *.pyd

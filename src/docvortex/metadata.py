@@ -59,9 +59,7 @@ def extract_metadata(
         if suffix not in FILE_SUFFIXES:
             raise InvalidRequestError("file_type_unsupported", f"Unsupported native input format: {suffix}", "file_suffix")
         if data is not None and len(data) > _METADATA_INPUT_LIMIT and suffix not in _OOXML_SUFFIXES:
-            raise DocumentError(
-                "resource_limit", f"Metadata input exceeds {_METADATA_INPUT_LIMIT // (1024 * 1024)} MiB"
-            )
+            raise DocumentError("resource_limit", f"Metadata input exceeds {_METADATA_INPUT_LIMIT // (1024 * 1024)} MiB")
         if path is not None and suffix in _OOXML_SUFFIXES and data is None:
             properties, messages = _read_properties(path, cast(FileSuffix, suffix), document, source_context)
         else:
