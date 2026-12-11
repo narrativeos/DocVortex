@@ -1,3 +1,3 @@
-__version__ = "0.8.4+narrative"
+__version__ = "0.8.6+narrative"
 
 __all__ = ["__version__"]
