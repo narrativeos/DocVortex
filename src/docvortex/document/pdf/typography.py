@@ -20,7 +20,7 @@ import re
 from copy import deepcopy
 
 from ...result import Diagnostic
-from ..schema import MiddleJson
+from ...schema import MiddleJson
 
 TYPOGRAPHY_EXTENSION = "docvortex_typography"
 TYPOGRAPHY_EXTENSION_VERSION = 1

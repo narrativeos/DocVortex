@@ -176,17 +176,18 @@ def _typography_page(idx: int, family: str = "Arial") -> dict:
 
 
 def _batch(pages: list[dict], *, typography: bool = True, tier: str = "standard") -> dict:
-    middle = {"metadata": {}, "extensions": {"mineru": {"tier": tier, "parse_mode": "txt"}}}
+    """构造 merge/remap 助手消费的扩展映射（顶层键与文档 extensions 同形）。"""
+    extensions = {"mineru": {"tier": tier, "parse_mode": "txt"}}
     if typography:
-        middle["extensions"][TYPOGRAPHY_EXTENSION] = {"version": 1, "pages": pages}
-    return middle
+        extensions[TYPOGRAPHY_EXTENSION] = {"version": 1, "pages": pages}
+    return extensions
 
 
 def test_remap_and_merge_follow_layout_semantics() -> None:
     """局部页号映射与批次合并沿 layout 先例：右批优先、异类扩展拒绝。"""
     local = _batch([_typography_page(0), _typography_page(1)])
-    remapped = remap_typography_pages(local, [5, 7])
-    assert [page["page_idx"] for page in remapped["extensions"][TYPOGRAPHY_EXTENSION]["pages"]] == [5, 7]
+    remapped = remap_typography_pages(local[TYPOGRAPHY_EXTENSION], [5, 7])
+    assert [page["page_idx"] for page in remapped["pages"]] == [5, 7]
 
     merged = merge_typography_extensions(_batch([_typography_page(0)]), _batch([_typography_page(1)]))
     assert [page["page_idx"] for page in merged[TYPOGRAPHY_EXTENSION]["pages"]] == [0, 1]
@@ -216,14 +217,22 @@ def test_merge_rejects_unsupported_version() -> None:
         merge_typography_extensions(broken, _batch([_typography_page(1)]))
 
 
-def test_extract_reports_unavailable_pages_without_blocking() -> None:
+def test_extract_reports_unavailable_pages_without_blocking(monkeypatch) -> None:
     """单页失败进入诊断而不阻断整本；成功页照常记录。"""
     from docvortex.document.pdf import PDFDocument
 
     with PDFDocument(str(_DEMO / "demo1.pdf")) as document:
-        extension, diagnostics = extract_typography(document, [0, 999])
-    assert diagnostics and diagnostics[0].code == "pdf_typography_unavailable"
-    assert all(page["page_idx"] == 0 for page in extension["pages"])
+        original = document.get_page_chars_with_geometry
+
+        def flaky(page_idx):
+            if page_idx == 0:
+                raise OSError("injected page failure")
+            return original(page_idx)
+
+        monkeypatch.setattr(document, "get_page_chars_with_geometry", flaky)
+        extension, diagnostics = extract_typography(document, [0, 1])
+    assert len(diagnostics) == 1 and diagnostics[0].code == "pdf_typography_unavailable"
+    assert [page["page_idx"] for page in extension["pages"]] == [1]
 
 
 @pytest.mark.parametrize("name", ("demo1.pdf", "demo2.pdf", "caibao1.pdf", "中文论文.pdf", "中文论文4.pdf"))
