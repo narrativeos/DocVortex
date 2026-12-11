@@ -49,14 +49,12 @@ jobs:
     with:
       skip_ci: ${{ inputs.skip_ci || false }}
 
-  publish:
+  finalize:
     needs: distributions
     runs-on: ubuntu-latest
-    environment:
-      name: pypi
-      url: https://pypi.org/project/docvortex/
+    # 不上 PyPI：docvortex 包名归上游 myhloli，trusted publisher 无法共用；
+    # 发行物走 GitHub releases + 镜像。不再需要 id-token/environment:pypi。
     permissions:
-      id-token: write
       contents: write
     steps:
       - uses: actions/checkout@v6
@@ -74,9 +72,8 @@ jobs:
           RELEASE_TAG: ${{ github.event.release.tag_name || github.ref_name }}
         run: python tools/verify_release_artifacts.py dist "$RELEASE_TAG"
       - uses: astral-sh/setup-uv@v7
-      - name: Check metadata for every published wheel
+      - name: Check metadata for every released wheel
         run: uvx twine check dist/*.whl
-      - uses: pypa/gh-action-pypi-publish@release/v1
       # 使用工作流令牌发布草稿，避免再次触发 release 发布流程。
       - name: Publish GitHub release after manual distribution
         if: ${{ github.event_name == 'workflow_dispatch' }}
