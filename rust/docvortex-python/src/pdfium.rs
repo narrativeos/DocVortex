@@ -536,6 +536,26 @@ pub fn read_pdfium_char_batches(
     ))
 }
 
+/// 仅为排版扩展物化逐字符读取文本矩阵缩放与嵌入事实；字体原始名按本页去重返回。
+/// 地址顺序：FPDFText_GetMatrix、FPDFText_GetTextObject、FPDFTextObj_GetFont、
+/// FPDFFont_GetIsEmbedded、FPDFText_GetFontInfo，由 Python 适配器核验 ABI 并持有页面锁。
+#[pyfunction]
+pub fn read_pdfium_char_typography(
+    addresses: Vec<usize>,
+    handle: usize,
+    count: usize,
+) -> PyResult<(
+    Vec<docvortex_pdfium::char_typography::TypographyRecord>,
+    Fonts,
+)> {
+    unsafe { docvortex_pdfium::char_typography::read_char_typography(addresses, handle, count) }
+        .map_err(|error| match error {
+            ReadError::InvalidInput(message) => PyValueError::new_err(message),
+            ReadError::Pdfium(message) => PdfiumReadError::new_err(message),
+            ReadError::Allocation(message) => PyMemoryError::new_err(message),
+        })
+}
+
 /// 仅为 NUL 或符号字体的单字节读数探测字体资源，保留所有几何、对象和源索引。
 pub(crate) fn apply_unicode_fallback(
     _py: Python<'_>,

@@ -82,6 +82,7 @@ def analyze(
                 metadata_diagnostics = (Diagnostic(exc.code, str(exc)),)
         if prepared.file_suffix == "pdf":
             from .document.pdf.layout import LAYOUT_EXTENSION, attach_layout_image_rotations, extract_layout_geometry
+            from .document.pdf.typography import TYPOGRAPHY_EXTENSION, extract_typography
             from .document.pdf.visuals import attach_visual_block_images_from_pdf
 
             assert prepared.document is not None
@@ -103,6 +104,11 @@ def analyze(
             geometry, geometry_diagnostics = extract_layout_geometry(prepared.document, prepared.page_index_map)
             extensions[LAYOUT_EXTENSION] = geometry
             native_diagnostics += geometry_diagnostics
+            # 排版六件套只在存在文本层 run 的页写入；无事实时不落空键（ADR D2/D4）。
+            typography, typography_diagnostics = extract_typography(prepared.document, prepared.page_index_map)
+            native_diagnostics += typography_diagnostics
+            if typography["pages"]:
+                extensions[TYPOGRAPHY_EXTENSION] = typography
             pages = (
                 pdf_model.predict(prepared.document)
                 if pdf_structure == "auto"

@@ -226,6 +226,16 @@ PUBLIC_API: dict[str, tuple[str, ...]] = {
         "merge_layout_extensions",
         "read_layout_geometry",
     ),
+    "docvortex.document.pdf.typography": (
+        "TYPOGRAPHY_EXTENSION",
+        "TYPOGRAPHY_EXTENSION_VERSION",
+        "SUBSTITUTE_FAMILY_NAME",
+        "extract_typography",
+        "remap_typography_pages",
+        "merge_typography_extensions",
+        "read_typography_extension",
+        "map_weight_tier",
+    ),
     "docvortex.document.pdf.images": (
         "DEFAULT_PDF_IMAGE_DPI",
         "ImageType",

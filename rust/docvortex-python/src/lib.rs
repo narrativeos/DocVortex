@@ -293,6 +293,10 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
         module
     )?)?;
     module.add_function(wrap_pyfunction!(pdfium::read_pdfium_char_batches, module)?)?;
+    module.add_function(wrap_pyfunction!(
+        pdfium::read_pdfium_char_typography,
+        module
+    )?)?;
     module.add_class::<pdfium::PdfiumCharacterBatches>()?;
     module.add_class::<pdfium::PdfiumVisualCharacterBatches>()?;
     module.add_class::<pdfium::PdfiumObjectBatches>()?;
