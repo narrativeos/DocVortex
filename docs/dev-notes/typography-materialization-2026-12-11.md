@@ -1,6 +1,6 @@
 # ADR（草案）：排版物化协议扩展 —— docvortex_typography 六件套
 
-- 状态: **Draft**（待主人第一轮审读，未拍板）
+- 状态: **已接受**（2026-12-13 主人审毕，四个拍板点按草案通过；见文末拍板记录）
 - 日期: 2026-12-11
 - 关联: [ADR-0040 fork 产物标注](https://github.com/narrativeos/narrative-operator-MinerU/blob/main/docs/next/decisions/0040-fork-version-label.md)、
   MinerU ADR-0033（Middle JSON 2.0 行内 Span）、MinerU ADR-0042（按页解析分支与页级原始事实）、
@@ -8,8 +8,8 @@
   [rust-pdf-stage17 行内样式](rust-pdf-stage17-inline-styles.md)；
   MinerU 侧 `docs/next/middle-json/`（README / envelope / current-medium / rendering）。
 - 证据: MinerU fork `typography-probe/REPORT.md`（2026-12-11，11 份语料可行性验证）。
-- 落点: DocVortex 下一个 `+narrative` 发布（版本号待主人定，0.8.7/0.9 均可），
-  MinerU 走现成钉版通道（0.8.6+narrative 先例，ADR-0040 标注机制不变）。
+- 落点: DocVortex 0.9+narrative（已定），MinerU 走现成钉版通道
+  （0.8.6+narrative 先例，ADR-0040 标注机制不变）。
 
 ## 背景
 
@@ -108,7 +108,7 @@ v1 范围外）。行内 `styles` 检测（stage17 的 `PDFTextStyleLine`）不�
 **run 级可信级读法**：单 run 的综合置信度 = 各非 null 字段 source 的最低级；书级聚合
 按字段级 source 分桶统计（"真实字体统计"与"替代/回退统计"分开）。
 
-### 对探针报告 §6 的两处修订（需主人确认）
+### 对探针报告 §6 的两处修订（已拍板确认）
 
 1. 报告建议单一 `source` 枚举字段；本 ADR 改为**逐字段 source 对象**。理由：demo1 的
    典型形态是 family=pdf-native 而 size 全部 bbox-proxy，扁平单枚举会把整个 run 标成
@@ -238,18 +238,22 @@ v1 范围外）。行内 `styles` 检测（stage17 的 `PDFTextStyleLine`）不�
 - MinerU 侧新增一个校验器与 layout_quality 维度；DocVortex 侧新增 extract 钩子、
   文本矩阵绑定与替代标注 surfacing。
 
-## 待主人拍板 / 审读要点
+## 拍板记录（2026-12-13，主人审毕）
 
-1. **D1 路线**：extension 命名空间 vs 2.1+narrative（本草案选前者，理由 5 条）。
-2. **D2 source 形状**：逐字段 source 对象（对 REPORT §6 的修订 1）是否接受；
-   扁平单枚举是更简的退路。
-3. **D2 weight 档位域** `{0,400,500,700}` 与 0=unknown 哨兵；500 档是否保留。
-4. **键名** `docvortex_typography`（沿 `docvortex_layout` 扁平命名）。
-5. **size 取整** 0.1 pt 与 v1 不加 bbox 校正系数的降级声明。
-6. **D6 回馈子集**：哪些部分提案 myhloli、哪些留 fork 的切分。
-7. 下一版 DocVortex 版本号（0.8.7 vs 0.9）与钉版节奏。
+四个决策点全部按草案/推荐通过；其余审读点按草案默认：
 
-## 未决事项（不阻塞本 ADR）
+1. **D1 路线**：按推荐——extensions 命名空间 `docvortex_typography` v1，
+   `docvortex.middle` 保持 2.0，不抬 2.1。
+2. **D2 source 形状**：按推荐——逐字段 source 对象（对 REPORT §6 的修订 1 成立）；
+   键名 `docvortex_typography` 按草案默认。
+3. **D2 weight 档位域**：按推荐——`{0,400,500,700}`，0 兼作 unknown 哨兵；
+   **500 档保留**。
+4. **版本号**：定为 **0.9**（0.9+narrative）。
+
+默认通过项：size 取整 0.1 pt、D6 回馈切分（source 枚举子集提案 myhloli、
+MinerU 消费面与 droid 语义留 fork）。
+
+## 未决事项（不阻塞 v1 落地）
 
 - 混合扫描+文本层书籍样本复测（探针遗留）。
 - 栅格视觉代理精度实测（本轮只列清单与降级契约）。
