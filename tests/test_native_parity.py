@@ -117,6 +117,7 @@ def test_native_registration_contract(native):
         "ordered_clusters": "(values, tolerance, relative, last_only)",
         "paint_pairs": "(records)",
         "read_pdfium_char_batches": "(addresses, handle, count, extended, unicode_fallback=None)",
+        "read_pdfium_char_typography": "(addresses, handle, count)",
         "group_text_lines": "(chars, height_threshold, distance)",
         "prepare_visual_lines": "(chars, size, page_rotation, supported_angles)",
         "read_pdfium_subpaths": "(addresses, handle)",
@@ -183,7 +184,7 @@ def test_native_registration_contract(native):
         "TableNoteMetrics": ("builtins", "(items)"),
         "TableRowGeometry": ("builtins", "(boxes)"),
     }
-    constants = {"PROTOCOL_VERSION": 53, "PDFIUM_RECORD_BATCH_SIZE": 1024}
+    constants = {"PROTOCOL_VERSION": 54, "PDFIUM_RECORD_BATCH_SIZE": 1024}
     assert {name for name in dir(native) if not name.startswith("__")} == functions.keys() | classes.keys() | constants.keys()
     for name, signature in functions.items():
         function = getattr(native, name)
