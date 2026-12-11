@@ -134,7 +134,7 @@ jobs:
         if: ${{ !inputs.skip_ci }}
         run: |
           uv venv --python "${{ steps.python-arm64.outputs.python-path || matrix.smoke }}"
-          uv run --no-project --python .venv python -c "import pathlib, subprocess, sys; wheels=list(pathlib.Path('wheelhouse').glob('*.whl')); assert len(wheels)==1, wheels; subprocess.check_call(['uv', 'pip', 'install', '--python', sys.executable, str(wheels[0]), 'pytest<9.2', 'pytest-xdist>=3.8,<4', 'psutil', 'pypdfium2==5.13.0'])"
+          uv run --no-project --python .venv python -c "import pathlib, subprocess, sys; wheels=list(pathlib.Path('wheelhouse').glob('*.whl')); assert len(wheels)==1, wheels; subprocess.check_call(['uv', 'pip', 'install', '--python', sys.executable, str(wheels[0]), 'pytest<9.2', 'pytest-xdist>=3.8,<3.9', 'psutil', 'pypdfium2==5.13.0'])"
       - name: Verify installed wheel and real parsing
         if: ${{ !inputs.skip_ci }}
         run: uv run --no-project --python .venv python tools/verify_native_wheel.py demo/pdfs/demo2.pdf

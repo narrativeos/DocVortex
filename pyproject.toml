@@ -36,8 +36,10 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# pytest-xdist 3.8 在 pytest 9.2 上会丢失 loadgroup 分组，见 pytest-dev/pytest-xdist#1407。
-test = ["pytest<9.2", "pytest-cov", "pytest-xdist>=3.8,<4", "markdown", "jsonschema>=4,<5", "packaging", "psutil", "scipy"]
+# pytest-xdist 3.8 在 pytest 9.2 上会丢失 loadgroup 分组，见 pytest-dev/pytest-xdist#1407；
+# 3.9 在 pytest 9.1.x 上同样让分组失效（tests/test_xdist_scheduling.py 可复现）。
+# 两侧都支持 pytest 9.2 之前，与上面的 pytest<9.2 配套锁在 3.8。
+test = ["pytest<9.2", "pytest-cov", "pytest-xdist>=3.8,<3.9", "markdown", "jsonschema>=4,<5", "packaging", "psutil", "scipy"]
 dev = ["ruff==0.14.2", "build", "twine"]
 
 [project.urls]
