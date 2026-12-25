@@ -30,6 +30,7 @@ PUBLIC_API: dict[str, tuple[str, ...]] = {
         "PptModel",
         "PptxModel",
         "RtfModel",
+        "UnicodeErrorLineCandidate",
         "XlsModel",
         "XlsxModel",
     ),
@@ -77,6 +78,7 @@ PUBLIC_API: dict[str, tuple[str, ...]] = {
         "calculate_contrast",
         "crop_pil_image",
         "encode_crop_as_jpeg_data_uri",
+        "encode_crop_as_webp_data_uri",
         "image_size",
         "parse_image_data_uri_strict",
         "rotate_image_to_upright",
@@ -171,6 +173,7 @@ PUBLIC_API: dict[str, tuple[str, ...]] = {
         "PreparedSingleImagePdf",
         "prepare_image_pdf",
         "prepare_single_image_pdf",
+        "read_single_image_rgb",
         "replay_image_pdf",
     ),
     "docvortex.document.detection": (

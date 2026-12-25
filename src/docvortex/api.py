@@ -134,10 +134,10 @@ def analyze(
             pages = converter.pages
             properties = converter.properties
             native_diagnostics = converter.diagnostics
+        elif prepared.file_suffix in {"csv", "tsv"}:
+            pages = models.CsvModel().predict(BytesIO(prepared.data), prefer_tab=prepared.file_suffix == "tsv")
         else:
             model_types: dict[FileSuffix, type[NativeBinaryAnalyzer]] = {
-                "csv": models.CsvModel,
-                "tsv": models.CsvModel,
                 "epub": models.EpubModel,
                 "doc": models.DocModel,
                 "docx": models.DocxModel,
@@ -235,6 +235,10 @@ def render(
 
     target = RenderFormat(output_format)
     middle, resolved_assets = materialize_middle(middle_json, assets)
+    if target is RenderFormat.LATEX:
+        from .export._images import _prepare_latex_images
+
+        resolved_assets = _prepare_latex_images(middle, resolved_assets)
     resolver_options = {
         RenderFormat.DOCX: DocxRenderOptions,
         RenderFormat.EPUB: EpubRenderOptions,

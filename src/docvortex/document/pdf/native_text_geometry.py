@@ -14,7 +14,7 @@ from .native_contracts import (
     PDFPageImage,
     PDFPageTextGeometry,
 )
-from .native_lifecycle import _try_close
+from .native_lifecycle import _bitmap_to_owned_pil, _try_close
 from .native_objects import _text_object_visibility
 from .raster import clamp_render_scale_to_max_edge
 from .text._contracts import Char
@@ -90,7 +90,7 @@ def _page_to_image(page: pdfium.PdfPage, scale: float, max_edge: int) -> PDFPage
     try:
         bitmap = page.render(scale=scale)  # type: ignore
         bitmap = cast(pdfium.PdfBitmap, bitmap)
-        pil_image = bitmap.to_pil()
+        pil_image = _bitmap_to_owned_pil(bitmap)
     finally:
         _try_close(bitmap)
 
@@ -106,6 +106,7 @@ def _extract_page_text_geometry(
     compact_only: bool = False,
     paint_page_reader=None,
     uncertain_coverage=None,
+    unicode_map_errors: set[int] | None = None,
     unicode_resolver: Callable[[pdfium.PdfTextPage, list[int]], dict[int, int]] | None = None,
 ) -> PDFPageTextGeometry | None:
     """在调用方持有的页面和锁内读取字符，使批量提取与独立接口共用实现。"""
@@ -148,6 +149,8 @@ def _extract_page_text_geometry(
         raw_codes = {char["char_idx"]: char["raw_code"] for char in chars}
         chars = _restore_pdfium_surrogate_pairs(chars, textpage, raw_codes=raw_codes)
         chars = deduplicate_chars(chars)
+        if unicode_map_errors is not None:
+            unicode_map_errors.update(_unicode_map_error_indices(textpage, chars))
         if include_extended_geometry:
             loose_bboxes = {
                 char["char_idx"]: char["loose_bbox"]

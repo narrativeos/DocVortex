@@ -400,6 +400,24 @@ print(image.width, image.height, image.mime_type, image.extension)
 document operations. It does not add a text layer or perform OCR. Use MinerU
 to recognize text in scanned pages or images.
 
+The adaptive page rasterizer used by `load_images_from_pdf_bytes_range()` and
+visual asset crops normally increases the resolution up to 320 DPI. At the
+default 200 DPI base, it can go higher to bring the long edge of a very small
+page to 1600 pixels when visible vector content or a sufficiently detailed
+full-page image supports it. The rasterizer inspects up to 256 objects. If it
+can inspect the entire page, a single opaque image covering the page limits
+the extra enlargement to its resolution, regardless of text drawing order.
+On more complex pages, the result can depend on which objects appear first.
+Larger output keeps its resolution.
+Explicit `PDFDocument.render_page(scale=...)` calls keep their requested scale
+subject to the existing size limit.
+
+The rasterizer no longer reads `DOCVORTEX_PDF_MAX_UPSCALE_DPI`. Pass
+`max_upscale_dpi=320` to the low-level page loader to retain the previous cap,
+or `auto_upscale=False` to turn off automatic enlargement. The base DPI and
+automatic enlargement settings still use `DOCVORTEX_PDF_RENDER_DPI` and
+`DOCVORTEX_PDF_AUTO_UPSCALE`.
+
 Use `docvortex.assets` to validate embedded images or transcode image bytes:
 
 ```python
@@ -458,6 +476,12 @@ Pass `assets=result.assets` when rendering `result.middle_json` directly.
 write any required sidecar assets; DOCX, EPUB and PDF package their assets inside
 the main output.
 
+PDF visual crops use lossless WebP by default. LaTeX export converts local WebP
+assets to PNG and updates the references in the TeX source, including images
+inside tables. The original document and its WebP assets remain available for
+other formats. Use `result.export("output/report.tex", output_format="latex")`
+to write the source and images together.
+
 Existing files with identical bytes are reused. Replacing a file with different
 content requires an explicit opt-in:
 
@@ -471,7 +495,7 @@ and replace an existing file.
 ## Prepare a long image as a multipage PDF
 
 The image preparation API can split a vertical screenshot into equal-width PDF
-pages with different heights. The default encoding retains the normalized source pixels and uses
+pages or a wide foldout into equal-height panels. The default encoding retains the normalized source pixels and uses
 the target height-to-width ratio as a preference. Regions that cannot be split
 under the safety checks remain taller pages and are listed in the plan diagnostics.
 
@@ -492,18 +516,45 @@ This operation prepares images for an OCR-capable downstream application; it doe
 not run OCR. Keep the generated PDF with its plan so that later page and block
 lookups use the same page boundaries. Generated page numbers refer to the new PDF.
 
-`max_page_height_px` defaults to 3400 pixels. Set it to `None` to plan by
-aspect ratio alone. A `soft_split_in_tall_block` diagnostic identifies a selected
-low-texture interior band in an oversized region. Wide landscape images stay on one page.
+Vertical pagination considers an upright image only when its height-to-width
+ratio exceeds `1.5 × target_aspect_ratio` (about 2.12 by default). Ordinary
+portrait pages stay intact at higher resolutions. For long images,
+`max_page_height_px` sets the preferred upper bound for slices (default 3400
+pixels). Set it to `None` to remove the pixel cap.
+A `soft_split_in_tall_block` diagnostic identifies a selected
+low-texture interior band in an oversized region.
 
-The default source budget is 320 million pixels. Automatic pagination reads eligible
-portrait PNGs above 50 million pixels in overlapping bands. The streaming decoder
-supports single-frame, non-interlaced 8-bit PNGs up to 8192 pixels wide in their
-upright orientation. Other image decodes and single-page mode have an 80-million-pixel
-in-memory limit. Replay uses the saved cuts and checks the normalized pixel digest.
+For a wide image at least 300 pixels high and at least 1.8 times as wide as it
+is high, automatic mode also checks for a row of three or more portrait panels.
+It looks for repeating solid or dashed separators or color boundaries with
+clear margins. Whitespace alone cannot trigger a split. A single separator,
+irregular spacing or artwork crossing the margins can leave the image on one page.
+Check the resulting PDF for shared illustrations and reading order.
 
-The default `encoding="auto"` embeds the original stream of a compatible, unrotated
-RGB baseline JPEG when pagination is unnecessary. Other inputs use lossless Flate RGB.
+Foldouts use plan schema 2 with `axis="x"`. Cuts run left to right from zero
+to the normalized image width. The `source_rects` property provides each panel's
+half-open source rectangle. Vertical plans keep their schema 1 representation
+with implicit `axis="y"`. Replaying the plan preserves the original decision.
+The long-page PDF adapter leaves generated foldout panels intact.
+
+The default source budget is 320 million pixels. In automatic mode, the streaming
+decoder processes upright, single-frame, non-interlaced 8-bit portrait PNGs above
+50 million pixels and up to 8192 pixels wide. Long images use overlapping bands.
+Ordinary portraits stream into one lossless PDF page. Explicit JPEG output for
+these single pages still requires full decoding within the 80-million-pixel
+in-memory limit. Replay uses the saved
+cuts and checks the normalized pixel digest.
+
+With `mode="auto"` and `encoding="auto"`, a single-frame baseline JPEG above
+80 million pixels must still fit the source budget. The decoder uses the highest
+resolution that fits the in-memory limit, at 1/2, 1/4 or 1/8 of each dimension.
+This can reduce fine detail. The `jpeg_draft` diagnostic marks these plans.
+The upright original aspect ratio determines which layout checks apply.
+Page sizes and slice coordinates use the decoded dimensions. Replay preserves
+that resolution. Progressive JPEGs and explicit encodings keep the full-resolution limit.
+
+For a compatible, unrotated RGB baseline JPEG that needs neither downsampling
+nor pagination, `encoding="auto"` embeds the original stream. Other inputs use lossless Flate RGB.
 Use `encoding="lossless"` to require Flate or `encoding="jpeg"` for lossy JPEG slices
 at quality 95 with full chroma resolution. The plan records the encoding used for replay.
 
@@ -647,6 +698,12 @@ output, archive `pdf_bytes` and its mapping.
 `PDFDocument(pdf_bytes, pagination=ImagePaginationOptions())` prepares the PDF
 before exposing its page count, bytes and text. Read `document.pagination_result`
 for the source mapping. Omitting `pagination` reads the source PDF directly.
+
+## CSV and TSV delimiter selection
+
+DocVortex detects the delimiter from complete records. For a `.tsv` path or
+`file_suffix="tsv"`, tabs win when other delimiters are equally consistent.
+An explicit Excel-style `sep=` line takes precedence over detection.
 
 ## Read metadata without parsing the body
 

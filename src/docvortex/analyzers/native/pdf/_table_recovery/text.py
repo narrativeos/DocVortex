@@ -7,6 +7,7 @@ import math
 import re
 import unicodedata
 from dataclasses import dataclass, replace
+from typing import TypeVar
 
 from .....document.pdf.text._contracts import Bbox as _CharacterBbox
 from .. import table_geometry as _pending_geometry
@@ -208,7 +209,10 @@ def _select_pending_glyphs_adapter(table_input: NativeTableInput) -> list[_Pendi
     return output
 
 
-def _assign_visual_rows(pending: list[_PendingGlyph], median_height: float) -> list[list[_PendingGlyph]]:
+_Glyph = TypeVar("_Glyph", _PendingGlyph, NativeTableGlyph)
+
+
+def _assign_visual_rows(pending: list[_Glyph], median_height: float) -> list[list[_Glyph]]:
     """由原生组行返回成员索引，保留原字形对象以及特殊坐标的解释器语义。"""
     from ....._compute_backend import get_native
 
@@ -516,16 +520,73 @@ def _connector_reading_glyphs(glyphs: list[NativeTableGlyph]) -> list[NativeTabl
     return [replacements.get(g.source_index, g) for g in glyphs] if replacements else glyphs
 
 
+def _split_bridged_cell_row(
+    row: list[NativeTableGlyph], median_height: float, cell_bbox: BBox | None = None
+) -> list[list[NativeTableGlyph]]:
+    """邻列居中文字可能将本格多行连成一行，仅在独立基线和相近字高共同支持时拆开。"""
+    if len(row) < 2 or row[0].origin is None:
+        return [row]
+    origins = [g.origin[1] for g in row if g.origin is not None]
+    if len(origins) != len(row) or min(origins) == max(origins):
+        return [row]
+    local = _assign_visual_rows(row, median_height)
+    if len(local) == 1:
+        return [row]
+
+    # 用格内各行相互验证，避免以金额数字为主的整表字高排除中文或单字续行。
+    heights = []
+    baselines = []
+    for line in local:
+        centers = [(g.bbox[1] + g.bbox[3]) / 2 for g in line]
+        if max(centers) - min(centers) > 0.30 * median_height:
+            return [row]
+        heights.append(statistics.median(g.bbox[3] - g.bbox[1] for g in line))
+        baselines.append(statistics.median(g.origin[1] for g in line if g.origin is not None))
+    tallest = max(heights)
+    if min(heights) < 2 / 3 * tallest or any(b - a < 0.8 * tallest for a, b in zip(baselines, baselines[1:])):
+        return [row]
+    for i, (upper, lower) in enumerate(zip(local, local[1:])):
+        similar_height = min(heights[i], heights[i + 1]) >= 0.85 * tallest
+        if min(len(upper), len(lower)) >= 2 and similar_height:
+            continue
+        # 单字底数和多位上标也可能上下分离，只有上行写到右缘且单字回到左缘时才放宽字列重叠要求。
+        if (
+            cell_bbox is not None
+            and similar_height
+            and len(upper) >= 2
+            and len(lower) == 1
+            and lower[0].bbox[0] < upper[0].bbox[0]
+            and baselines[i + 1] - baselines[i] >= tallest
+            and lower[0].bbox[1] >= max(g.bbox[3] for g in upper)
+        ):
+            left_offset = lower[0].bbox[0] - cell_bbox[0]
+            lower_width = lower[0].bbox[2] - lower[0].bbox[0]
+            upper_right = max(g.bbox[2] for g in upper)
+            if (
+                -0.5 * lower_width <= left_offset <= 1.5 * tallest
+                and cell_bbox[2] - upper_right <= max(0.0, left_offset) + 1.1 * lower_width
+            ):
+                continue
+        left, right = sorted((upper, lower), key=lambda line: line[0].bbox[0])
+        if (right[0].bbox[0] + right[0].bbox[2]) / 2 >= max(g.bbox[2] for g in left):
+            return [row]
+    return local
+
+
 def cell_text_rows(
     glyphs: list[NativeTableGlyph],
     median_height: float,
+    *,
+    cell_bbox: BBox | None = None,
 ) -> tuple[list[list[NativeTableGlyph]], float]:
     """仅为单元格阅读创建正向字形副本，保留落格坐标及源字符身份。"""
     angle = cell_writing_angle(glyphs)
     if angle is None:
         raise ValueError("ambiguous cell writing direction")
     if not angle:
-        return _native_cell_visual_groups(_connector_reading_glyphs(glyphs), median_height), median_height
+        groups = _native_cell_visual_groups(_connector_reading_glyphs(glyphs), median_height)
+        rows = [line for group in groups for line in _split_bridged_cell_row(group, median_height, cell_bbox)]
+        return rows, median_height
     from ....._compute_backend import get_native
 
     upright = [
@@ -556,7 +617,7 @@ def build_cell_text_parts(
 
     if not glyphs:
         return []
-    refined, median_height = cell_text_rows(glyphs, median_height)
+    refined, median_height = cell_text_rows(glyphs, median_height, cell_bbox=cell_bbox)
     angle = cell_writing_angle(glyphs)
     if angle and cell_bbox is not None:
         cell_bbox = rotate_local_bbox(cell_bbox, 0, 0, angle)
