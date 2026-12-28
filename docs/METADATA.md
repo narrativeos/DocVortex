@@ -39,6 +39,9 @@ FILETIME values are UTC. Missing or invalid dates are not replaced with filesyst
 | DOC / PPT / XLS | OLE SummaryInformation / DocumentSummaryInformation | `declared`, if stored |
 | ODT | `meta.xml` | `declared`, if stored |
 | ODS / ODP | `meta.xml` and visible sheet/slide structure | `sheet` / `slide` |
+| Pages | Declared document language, when available | Unset, sections do not determine the printed page count |
+| Numbers / Keynote | Document language and visible sheet or slide directory | `sheet` / `slide` |
+| LaTeX | Explicit title and author declarations | `logical`, 1 |
 | RTF | `info`, generator, declared language | `declared`, if stored |
 | EPUB | OPF Dublin Core and recognized meta properties | `spine` |
 | OFD | DocInfo; first nonempty scalar across DocBody entries | `physical`, summed across documents |
@@ -63,9 +66,8 @@ belongs inside `metadata.document`, and never replaces that parser identity. Pos
 copies the properties. JSON, Structured Content, and bundles retain them without needing the source.
 The new fields do not change rendering layout or the existing exported file-property defaults.
 
-This is an optional addition to shared JSON **2.0**, introduced in DocVortex **0.2.5**. Existing 2.0
-JSON without `metadata.document` remains readable and no source facts are invented. Older strict
-readers must be upgraded before consuming new fields. Schema and bundle version numbers remain 2.0.
+DocVortex **0.2.5** introduced `metadata.document` as an optional field.
+It remains optional in Model JSON 2.0 and Middle JSON 2.1. The Bundle manifest stays at 2.0.
 
 ## MinerU integration
 

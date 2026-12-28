@@ -223,6 +223,38 @@ def test_post_table_non_continuation_caption_does_not_block_merge() -> None:
     assert current_table["continues_prev"] is True
 
 
+def test_merge_uses_body_width_and_ignores_only_seals_on_body() -> None:
+    """宽表题不改变续表结论，仅压表题或仅印章说明压表都不能放行。"""
+    previous = _table(
+        1,
+        bbox=[0.05, 0.05, 0.95, 0.9],
+        children=[
+            _caption("Table 1", bbox=[0.05, 0.05, 0.95, 0.08]),
+            _table_body(index=1),
+        ],
+    )
+    current = _table(0, "<table><tr><td>C</td><td>D</td></tr></table>")
+    assert merge_table_content(previous, current) is not None
+    pages = [_page(0, [previous]), _page(1, [current])]
+    merge_table(pages)
+    assert current["continues_prev"] is True
+    seal = {
+        "type": "image",
+        "sub_type": "seal",
+        "bbox": [0.2, 0.05, 0.3, 0.15],
+        "content": [
+            {"type": "image_body", "bbox": [0.2, 0.05, 0.3, 0.08]},
+            {"type": "image_caption", "bbox": [0.2, 0.12, 0.3, 0.15]},
+        ],
+    }
+    pages[0]["blocks"].append(seal)
+    merge_table(pages)
+    assert "continues_prev" not in current
+    seal["content"][0]["bbox"] = [0.2, 0.05, 0.3, 0.11]
+    merge_table(pages)
+    assert current["continues_prev"] is True
+
+
 def test_merge_table_enforces_strict_ten_percent_width_threshold() -> None:
     """验证宽度差恰好百分之十时拒绝，小于阈值时接受。"""
     previous_table = _table(0, bbox=[0.1, 0.1, 0.9, 0.9])
@@ -378,6 +410,7 @@ def test_bookmarked_annotations_prevent_lossy_table_merge(table_position: int, c
 
     previous = _table(
         1,
+        bbox=[0.1, 0.05, 0.9, 0.95],
         children=[
             _caption("Original caption", index=0),
             _table_body("<table><tr><th>H</th></tr><tr><td>A</td></tr></table>", index=1),
@@ -386,6 +419,7 @@ def test_bookmarked_annotations_prevent_lossy_table_merge(table_position: int, c
     )
     current = _table(
         1,
+        bbox=[0.1, 0.05, 0.9, 0.95],
         children=[
             _caption("Table 1 (continued)", index=0),
             _table_body("<table><tr><th>H</th></tr><tr><td>B</td></tr></table>", index=1),
@@ -443,3 +477,36 @@ def test_merge_table_content_returns_none_for_invalid_input(
     assert merge_table_content(previous, current) is None
     assert previous == previous_original
     assert current == current_original
+
+
+@pytest.mark.parametrize("previous_side", [True, False])
+@pytest.mark.parametrize(
+    ("kind", "bbox", "expected"),
+    [
+        ("seal", [0.2, 0.3, 0.4, 0.5], True),
+        ("seal", [0.8999, 0.8, 1.0, 1.0], True),
+        ("seal", [0.9, 0.8, 1.0, 1.0], False),
+        ("seal", [0.91, 0.8, 1.0, 1.0], False),
+        ("seal", None, False),
+        ("seal", [0.2, 0.3, 0.2, 0.5], False),
+        (None, [0.2, 0.3, 0.4, 0.5], False),
+    ],
+)
+def test_boundary_seals_must_all_overlap_the_candidate(
+    previous_side: bool, kind: str | None, bbox: list[float] | None, expected: bool
+) -> None:
+    """逐个核对边界图片与本页最近表格的交集，仅贴边、普通图或只压到其他表都阻断。"""
+    previous, current = _table(0), _table(1)
+    other = _table(2, bbox=[0.91, 0.8, 1.0, 1.0])
+    boundary = [
+        {"type": "image", "sub_type": "seal", "bbox": [0.1, 0.1, 0.3, 0.3]},
+        _noise(BlockType.PAGE_NUMBER),
+        {"type": "image", "sub_type": kind, "bbox": bbox},
+    ]
+    pages = (
+        [_page(0, [other, previous, *boundary]), _page(1, [current])]
+        if previous_side
+        else [_page(0, [previous]), _page(1, [*boundary, current, other])]
+    )
+    merge_table(pages)
+    assert current.get("continues_prev", False) is expected

@@ -17,6 +17,7 @@ from lxml import etree  # type: ignore[reportMissingImports]
 from lxml import html as lxml_html
 from PIL import Image
 
+import docvortex
 from docvortex.analyzers.native import HtmlModel
 from docvortex.analyzers.native._shared.markup import MarkupProjector
 from docvortex.analyzers.native.html import HtmlResourceLimitError
@@ -153,7 +154,7 @@ def _wire_contract_middle() -> MiddleJson:
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
 
@@ -1196,7 +1197,7 @@ def test_html_versioned_wire_roundtrips_empty_code_body() -> None:
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
 
@@ -1255,7 +1256,7 @@ def test_html_wire_decode_distinguishes_absent_empty_and_noncanonical() -> None:
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     ordinary = html_document_module.parse_html_document(b"<html><body><p>ordinary</p></body></html>")
@@ -1300,7 +1301,7 @@ def test_html_versioned_wire_preserves_visual_rich_content(
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     rendered = render_html(source, standalone=False)
@@ -1365,7 +1366,7 @@ def test_html_versioned_wire_roundtrips_canonical_visual_body_variants() -> None
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     rendered = render_html(source, standalone=False)
@@ -1410,7 +1411,7 @@ def test_html_versioned_wire_decodes_legacy_flowchart_shell_exactly() -> None:
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1455,7 +1456,7 @@ def test_html_versioned_wire_distinguishes_index_carrier_from_inline_link() -> N
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     rendered = render_html(source, standalone=False)
@@ -1504,7 +1505,7 @@ def test_html_noncanonical_wire_structural_edits_use_generic_fallback(edit_kind:
                 "is_full_document": True,
                 "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
                 "schema": "docvortex.middle",
-                "schema_version": "2.0",
+                "schema_version": "2.1",
             }
         )
         soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1545,7 +1546,7 @@ def test_html_versioned_list_content_outside_carrier_falls_back_without_loss(out
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1592,7 +1593,7 @@ def test_html_invalid_versioned_markers_fallback_without_partial_results() -> No
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     base = render_html(source, standalone=False)
@@ -1671,7 +1672,7 @@ def test_html_versioned_wire_multiple_owned_images_fall_back_without_loss(
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1695,7 +1696,7 @@ def test_html_versioned_wire_visible_structural_text_falls_back_without_loss() -
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     default_html = render_html(source, standalone=False)
@@ -1733,7 +1734,7 @@ def test_html_versioned_wire_visible_sibling_falls_back_without_loss(position: s
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1764,7 +1765,7 @@ def test_html_versioned_wire_markerless_block_child_falls_back_without_crash() -
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1799,7 +1800,7 @@ def test_html_versioned_wire_edited_code_body_falls_back_without_loss() -> None:
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1835,7 +1836,7 @@ def test_html_versioned_wire_edited_algorithm_body_falls_back_without_loss() -> 
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1868,7 +1869,7 @@ def test_html_versioned_wire_edited_table_body_falls_back_without_loss() -> None
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1902,7 +1903,7 @@ def test_html_versioned_wire_edited_flowchart_body_falls_back_without_loss() -> 
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -1938,7 +1939,7 @@ def test_html_marker_fallback_does_not_double_resolve_images(monkeypatch: pytest
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
     soup = BeautifulSoup(render_html(source, standalone=False), "html.parser")
@@ -2131,7 +2132,7 @@ def _remote_chart_middle(url: str) -> MiddleJson:
             "is_full_document": True,
             "metadata": {"file_suffix": "html", "producer": {"name": "docvortex", "version": "0.2.0"}},
             "schema": "docvortex.middle",
-            "schema_version": "2.0",
+            "schema_version": "2.1",
         }
     )
 
@@ -2155,3 +2156,65 @@ def test_html_remote_images_stay_external_and_offline(tmp_path: Path) -> None:
         reloaded_body = reloaded.middle_json.pages[0].blocks[0].content[0]
         assert reloaded_body.image_url == url and not reloaded_body.image_path
         assert hits == []
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        (
+            "<ul><li>Fruit</li><ul><li>Apple</li><li>Pear</li></ul><li>Vegetables</li></ul>",
+            ["- Fruit", "    - Apple", "    - Pear", "- Vegetables"],
+        ),
+        (
+            "<ol><li>Open</li><ol><li>Unlock</li></ol><li>Close</li></ol>",
+            ["1. Open", "    1. Unlock", "2. Close"],
+        ),
+        (
+            "<ul><li>Fruit</li><ul><li>Apple</li><ul><li>Fuji</li></ul></ul></ul>",
+            ["- Fruit", "    - Apple", "        - Fuji"],
+        ),
+        (
+            '<ol start="4"><ul><li>First</li></ul><li>Next</li></ol>',
+            ["- First", "4. Next"],
+        ),
+        (
+            "<ul><li>Parent<ul><ul><li>First</li></ul><li>Next</li></ul></li><li>Last</li></ul>",
+            ["- Parent", "    - First", "    - Next", "- Last"],
+        ),
+        (
+            "<ol><li>One<table><tr><td>Cell</td></tr></table></li><ul><li>Sub</li></ul><li>Two</li></ol>",
+            ["1. One", "| Cell |", "| --- |", "- Sub", "2. Two"],
+        ),
+    ],
+    ids=["unordered", "ordered", "three-levels", "before-first-item", "nested-before-first-item", "after-table"],
+)
+def test_html_list_placed_directly_in_list_is_kept(tmp_path, body: str, expected: list[str]) -> None:
+    """验证直接写在 ul/ol 下、未包在 li 中的子列表不会丢失。"""
+    source = tmp_path / "list.html"
+    source.write_text(f"<!DOCTYPE html><html><body>{body}</body></html>", encoding="utf-8")
+    output = tmp_path / "list.md"
+
+    docvortex.parse(source).export(output, output_format="markdown")
+
+    assert [line for line in output.read_text(encoding="utf-8").splitlines() if line.strip()] == expected
+
+
+def test_html_list_placed_directly_in_list_with_table_keeps_order(tmp_path) -> None:
+    """验证列表含表格而被切段时，直接嵌套的子列表仍按原顺序输出。"""
+    source = tmp_path / "list.html"
+    source.write_text(
+        "<!DOCTYPE html><html><body><ol><li>One</li><ul><li>Inner one</li></ul>"
+        "<li>Two<table><tr><td>Cell</td></tr></table></li>"
+        "<ul><li>Inner two<table><tr><td>Inner cell</td></tr></table></li></ul>"
+        "<li>Three</li></ol></body></html>",
+        encoding="utf-8",
+    )
+    output = tmp_path / "list.md"
+
+    docvortex.parse(source).export(output, output_format="markdown")
+
+    markdown = output.read_text(encoding="utf-8")
+    markers = ["1. One", "Inner one", "2. Two", "Cell", "Inner two", "Inner cell", "3. Three"]
+    positions = [markdown.find(marker) for marker in markers]
+    assert -1 not in positions
+    assert positions == sorted(positions)

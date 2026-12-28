@@ -54,6 +54,24 @@ The stage functions live in `docvortex.api`. Root-level aliases include
 The `docvortex.render` package provides lower-level renderers whose return values
 can be strings, bytes, dictionaries or lists, rather than `RenderArtifact` objects.
 
+## Word comments and tracked changes
+
+DOC and DOCX parsing keeps the final text of tracked edits. By default, a
+comment in the document body adds a superscript link such as `[C1]` at the
+reference and a `page_footnote` at the end of that logical page. Comment numbers
+run through the document independently of ordinary footnotes.
+
+**Exports include comment text and author names, even for resolved comments.**
+Replies with a known parent appear on separate lines in the same note. Review
+these notes before sharing an export. Comment timestamps, status, drawings and
+attachments are omitted.
+
+The note number links back to the paragraph or heading when it has a usable
+anchor. References in list items and table cells link to the note in one
+direction. Table of contents entries keep their chapter links and omit
+comments attached to the entries themselves. DOCX exports use linked notes and do
+not recreate editable Word comments.
+
 ## PDF page selection and ownership
 
 `parse()` and `analyze()` accept a filesystem path, document bytes or a
@@ -476,7 +494,7 @@ Pass `assets=result.assets` when rendering `result.middle_json` directly.
 write any required sidecar assets; DOCX, EPUB and PDF package their assets inside
 the main output.
 
-PDF visual crops use lossless WebP by default. LaTeX export converts local WebP
+PDF visual crops use lossy WebP by default (`quality=90`, `method=0`). LaTeX export converts local WebP
 assets to PNG and updates the references in the TeX source, including images
 inside tables. The original document and its WebP assets remain available for
 other formats. Use `result.export("output/report.tex", output_format="latex")`
@@ -699,6 +717,88 @@ output, archive `pdf_bytes` and its mapping.
 before exposing its page count, bytes and text. Read `document.pagination_result`
 for the source mapping. Omitting `pagination` reads the source PDF directly.
 
+## Apple iWork and LaTeX input
+
+```python
+from docvortex import parse
+
+slides = parse("talk.key")
+slides.export("output/talk.md")
+paper = parse(rb"\section{Results} The score is $s=42$.", file_suffix="tex")
+paper.export("output/paper.html", output_format="html")
+```
+
+Use the **Single File** option in Pages, Numbers or Keynote. DocVortex reads
+unencrypted ZIP archives with a top-level `Index/Document.iwa`. Directory
+packages, nested `Index.zip` archives and older XML/APXL files are outside
+this reader's scope. The extension alone cannot identify an iWork document.
+
+- Pages preserves text flow, explicit breaks and anchored objects. Page layouts
+  use the positions of text boxes and graphics. Logical page boundaries may
+  differ from the printed pages.
+- Numbers emits one page per visible sheet. A sheet can hold multiple tables.
+  Form views do not duplicate the underlying data. Numbers and dates use the
+  stored values. Formulas are never recalculated. Custom display formats can
+  differ from the source app.
+- Keynote follows presentation order, skips hidden slides and places presenter
+  notes in page footnotes. Review notes before sharing the result. Animated
+  builds, transitions and playback are outside the static output.
+- Embedded images are read from the package. Charts can supply a data table.
+  Check `result.diagnostics` for missing media and unreadable older embedded
+  tables. An unsupported spreadsheet storage format can prevent conversion.
+
+For LaTeX, pass a UTF-8 `.tex` or `.latex` file up to 8 MiB. For a fragment
+in memory use `file_suffix="tex"`. Each source becomes one logical page.
+Structural commands, lists, math, code and simple tables are read directly.
+DocVortex never runs TeX or loads external packages, documents, images or
+bibliographies. It keeps unresolved references in place.
+Complex tables and malformed input may be preserved as source with a diagnostic.
+LaTeX export creates a new document from the parsed structure. It does not
+restore the original preamble, packages or macro definitions.
+
+### Portable LaTeX formulas
+
+DocVortex rewrites supported math shorthand during parsing. Both Model and
+Middle JSON contain the portable formula, so all exports can reuse it without
+the original file. For example, a vector defined in the same file can render
+in a viewer that has never seen its definition.
+
+```python
+from docvortex import parse
+
+paper = parse(rb"\newcommand{\vx}{\mathrm{x}}$\vx_i$", file_suffix="tex")
+assert paper.middle_json.pages[0].blocks[0].content[0].content == r"\mathrm{x}_i"
+originals = paper.middle_json.extensions["docvortex_tex"]["originals"]
+assert originals[0]["latex"] == r"\vx_i"
+```
+
+The parser uses only declarations visible before the formula. It can expand
+top-level `\newcommand` and `\def` aliases, fixed arguments, an unambiguous
+`\renewcommand` and named operators. A single letter, digit or Greek symbol
+can serve as an argument where the command accepts one token. A command
+inside a conditional branch is never assumed to be active.
+
+An explicit `\usepackage` without options enables selected forms from
+`bm`, `mathtools`, `physics`, `bbm` and `dsfont`. Examples include
+`\bm\alpha`, `\coloneqq`, `\dv{f}{x}` and `\mathds{P}`. Double-struck
+digits are kept as written because a viewer can display them as ordinary
+digits. Missing definitions and ambiguous arguments leave the formula intact.
+Rendering then depends on the target viewer.
+
+Display formulas can separate a simple outer `\label` from the math,
+represent `eqnarray` as a three-column array and center the lines of
+`multline` inside one equation. The LaTeX exporter restores the original
+environment and label position when the recorded formula still matches.
+Multiple labels in one display and dynamic tags stay in place. Text styles,
+spacing and alignment can differ from the source. DocVortex does not resolve
+project-wide numbering or references.
+
+Only changed formulas have [originals in the JSON](JSON_PROTOCOL.md#original-latex-formulas).
+Check `paper.diagnostics` for `tex_math_recursive`, `tex_math_conflict`
+and `tex_math_limit`. Each is reported at most once per document. An unknown
+command alone does not trigger a warning. Metadata extraction still reads
+the original title independently of the body.
+
 ## CSV and TSV delimiter selection
 
 DocVortex detects the delimiter from complete records. For a `.tsv` path or
@@ -734,9 +834,12 @@ The output targets are Markdown, HTML, LaTeX, DOCX, EPUB, PDF and
 exporting those formats. MinerU-specific Content List outputs belong to MinerU;
 see [rendering ownership](RENDER_OWNERSHIP.md).
 
-DocVortex document JSON uses `docvortex.model` or `docvortex.middle` schema identity
-and schema version `2.0`, with required `metadata.file_suffix` and
+DocVortex document JSON uses `docvortex.model` 2.0 or `docvortex.middle` 2.1,
+with required `metadata.file_suffix` and
 `metadata.producer`. Application-specific metadata belongs in `extensions`.
+For visual blocks, use `block.bbox` to locate the group including its captions
+and notes. Use `block.body.bbox` to crop the original body. PDF and OFD
+documents require both boxes, even for manually constructed groups.
 See the [JSON protocol](JSON_PROTOCOL.md), [schema definitions](../schemas/)
 and [HTML protocol](HTML_PROTOCOL.md).
 

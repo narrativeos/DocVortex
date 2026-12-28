@@ -1,8 +1,11 @@
 <div align="center">
 
-<img src="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@main/docs/images/docvortex-logo.jpg" alt="DocVortex 标志" width="200">
-
-# DocVortex
+<h1 id="docvortex">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@b54c31c4da4984e775284e5474ed8e44b4748d77/docs/images/docvortex-logo-dark.svg">
+    <img src="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@b54c31c4da4984e775284e5474ed8e44b4748d77/docs/images/docvortex-logo-light.svg" alt="DocVortex" width="480">
+  </picture>
+</h1>
 
 **原生解析文档，一份结构，多种输出。**
 
@@ -22,7 +25,16 @@
 
 DocVortex 是一个独立的 Python 文档解析与转换引擎。它读取文档中的原生文字和结构，生成统一的解析结果，可通过命令行或 Python SDK 导出。
 
-- **多格式输入** — 支持 PDF、Word、RTF、演示文稿、电子表格、OpenDocument、EPUB、HTML/MHTML、OFD 及 CSV/TSV。
+<details open>
+<summary>DocVortex 如何解析和复用文档</summary>
+<br>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@f2c5fe53bef4883e6744042bd30f689ba9236ac7/docs/images/docvortex-overview-zh-still.svg">
+  <img src="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@f2c5fe53bef4883e6744042bd30f689ba9236ac7/docs/images/docvortex-overview-zh.svg" width="100%" alt="DocVortex 将 21 种格式的文档统一解析为 Middle JSON，按页和内容块组织。将结构和图片存为 Bundle 后，无需原文件即可导出七种格式。">
+</picture>
+</details>
+
+- **多格式输入** — 支持 PDF、Word、RTF、演示文稿、电子表格、OpenDocument、Apple iWork、LaTeX 源文档、EPUB、HTML/MHTML、OFD 及 CSV/TSV。
 - **一次解析，多种导出** — 同一份结果可生成 Markdown、HTML、LaTeX、DOCX、EPUB、PDF 和结构化 JSON。
 - **解析结果可携带** — 将文档结构和图像素材保存为 Bundle，离开源文件也能继续导出。
 - **按需调用 API** — 可以运行完整流程，也可以单独调用分析、后处理或渲染接口。
@@ -30,10 +42,10 @@ DocVortex 是一个独立的 Python 文档解析与转换引擎。它读取文�
 > [!NOTE]
 > DocVortex 无需下载模型，也不执行 OCR。解析需要 OCR 的 PDF 时会返回 `pdf_ocr_unsupported`，可交给 [MinerU](https://github.com/opendatalab/MinerU) 识别文字。
 
-![DocVortex 转换流程：读取原生文档，生成统一的解析结果，再导出为 Markdown、HTML、LaTeX、DOCX、EPUB、PDF 或结构化 JSON。](https://gcore.jsdelivr.net/gh/myhloli/DocVortex@main/docs/images/docvortex-overview.jpg)
-
 ## 版本更新
 
+- **0.10** — 直接解析 Apple Pages、Numbers、Keynote 和 LaTeX 文档。[Middle JSON 2.1](https://github.com/myhloli/DocVortex/blob/main/docs/JSON_PROTOCOL.md#visual-block-coordinates) 支持将图片、表格、图表和代码连同题注、脚注一起定位，也可单独裁取主体。
+- **0.9** — 宽幅折页可从左到右拆成多页，超大基线 JPEG 可降采样处理。印章压住表头或末行时，仍能识别并合并跨页续表。
 - **0.8** — 支持将长截图和含超长页面的 PDF 拆为常规分页的 PDF，便于后续 OCR 处理。
 - **0.7** — 支持逐页评估原生 PDF 的布局置信度，改进了带横线且列间文字错行的表格解析，并保留单元格内的文字样式。
 - **0.6** — 各平台均依赖 Rust 原生内核，并新增 Tagged PDF 和 PDF/UA 原生解析支持。
@@ -74,7 +86,7 @@ result.export("output/report.docx", output_format="docx")
 
 ## 格式支持
 
-### 输入 · 17 种格式，20 个扩展名
+### 输入 · 21 种格式，25 个扩展名
 
 | 文档类别 | 文件后缀 |
 | --- | --- |
@@ -83,10 +95,14 @@ result.export("output/report.docx", output_format="docx")
 | 演示文稿 | `.ppt`, `.pptx` |
 | 电子表格 | `.xls`, `.xlsx`, `.csv`, `.tsv` |
 | OpenDocument | `.odt`, `.ods`, `.odp` |
+| Apple iWork | `.pages`, `.numbers`, `.key` |
+| LaTeX 源文档 | `.tex`, `.latex` |
 | 电子书 | `.epub` |
 | 网页文档 | `.html`, `.htm`, `.shtml` |
 | 网页归档 | `.mhtml`, `.mht` |
 | 开放版式文档 | `.ofd` |
+
+iWork 支持未加密的现代单文件文档。LaTeX 直接读取 UTF-8 源码，将支持的数学宏转换为通用公式，并在 JSON 中保留原式。解析时不编译 TeX，也不打开引用的文件。[查看支持范围](docs/USAGE.md#apple-iwork-and-latex-input)
 
 需要 OCR 的 PDF 在解析时会返回 `pdf_ocr_unsupported`，可将这类文件交给 [MinerU](https://github.com/opendatalab/MinerU) 处理。`docvortex classify` 可用于快速离线预检。
 

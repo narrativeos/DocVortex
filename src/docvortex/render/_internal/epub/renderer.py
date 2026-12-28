@@ -14,7 +14,6 @@ from uuid import NAMESPACE_URL, uuid5
 
 from bs4 import BeautifulSoup, NavigableString, Tag
 from bs4.element import Comment, Doctype, ProcessingInstruction
-from latex2mathml.converter import convert as latex_to_mathml
 from lxml import etree
 
 from ....content.inline import inline_plain_text, join_inline_spans, normalize_inline_spans
@@ -55,6 +54,7 @@ from ....schema import (
 from ...contracts import AssetResolver, EpubRenderOptions
 from ..common.index import strip_index_page_tail
 from ..common.anchors import iter_visual_annotations
+from ..common.formula import latex_to_mathml
 from ..common.list_items import ListItem, parse_list_item_marker, reference_list_needs_bullets
 from ..common.planner import PlannedBlock, build_render_plan
 from .assets import EpubAssetRegistry
@@ -1107,10 +1107,14 @@ def _stable_identifier(middle_json: MiddleJson, *, title: str, authors: tuple[st
     document_payload = middle_json.model_dump(mode="json")
     _drop_block_ids(document_payload)
     # 新增说明书签的默认空值不参与内容指纹，保留旧文档的确定性 EPUB 标识。
+    # EPUB 内容指纹沿用原投影，协议升级和冗余的整体框不改变同一本书的标识。
+    document_payload["schema_version"] = "2.0"
     for page in document_payload["pages"]:
         for block in page["blocks"]:
             if block["type"] in {BlockType.IMAGE, BlockType.TABLE, BlockType.CHART, BlockType.CODE}:
                 for child in block["content"]:
+                    if child["type"].endswith("_body"):
+                        block["bbox"] = child["bbox"]
                     if str(child["type"]).endswith(("caption", "footnote")) and child.get("anchor") is None:
                         child.pop("anchor", None)
     seed = json.dumps(

@@ -1,8 +1,11 @@
 <div align="center">
 
-<img src="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@main/docs/images/docvortex-logo.jpg" alt="DocVortex logo" width="200">
-
-# DocVortex
+<h1 id="docvortex">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@b54c31c4da4984e775284e5474ed8e44b4748d77/docs/images/docvortex-logo-dark.svg">
+    <img src="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@b54c31c4da4984e775284e5474ed8e44b4748d77/docs/images/docvortex-logo-light.svg" alt="DocVortex" width="480">
+  </picture>
+</h1>
 
 **Native document parsing. One structure, many outputs.**
 
@@ -22,7 +25,16 @@
 
 DocVortex is a standalone Python engine for parsing and converting documents. It reads native text and document structure into a single representation that you can export through the CLI or Python SDK.
 
-- **Multi-format input** — read PDFs, Word and RTF files, presentations, spreadsheets, OpenDocument files, EPUB, HTML/MHTML, OFD and delimited text.
+<details open>
+<summary>How DocVortex parses and reuses documents</summary>
+<br>
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@f2c5fe53bef4883e6744042bd30f689ba9236ac7/docs/images/docvortex-overview-en-still.svg">
+  <img src="https://gcore.jsdelivr.net/gh/myhloli/DocVortex@f2c5fe53bef4883e6744042bd30f689ba9236ac7/docs/images/docvortex-overview-en.svg" width="100%" alt="DocVortex organizes 21 input formats into pages and blocks using Middle JSON. A Bundle stores the structure and images for export to seven formats without the source file.">
+</picture>
+</details>
+
+- **Multi-format input** — read PDFs, Word and RTF files, presentations, spreadsheets, OpenDocument files, Apple iWork, LaTeX sources, EPUB, HTML/MHTML, OFD and delimited text.
 - **Parse once, export many times** — use one result for Markdown, HTML, LaTeX, DOCX, EPUB, PDF and structured JSON.
 - **Portable results** — package the document structure and image assets in a Bundle for reuse without the source file.
 - **Composable APIs** — run the full pipeline or use analysis, postprocessing and rendering separately.
@@ -30,10 +42,10 @@ DocVortex is a standalone Python engine for parsing and converting documents. It
 > [!NOTE]
 > DocVortex runs without model downloads and does not perform OCR. When a PDF needs OCR, parsing reports `pdf_ocr_unsupported`. Use [MinerU](https://github.com/opendatalab/MinerU) to recognize the text.
 
-![DocVortex pipeline: native documents become a unified representation, then Markdown, HTML, LaTeX, DOCX, EPUB, PDF or structured JSON.](https://gcore.jsdelivr.net/gh/myhloli/DocVortex@main/docs/images/docvortex-overview.jpg)
-
 ## What's new
 
+- **0.10** — Parse Apple Pages, Numbers, Keynote and LaTeX files directly. [Middle JSON 2.1](https://github.com/myhloli/DocVortex/blob/main/docs/JSON_PROTOCOL.md#visual-block-coordinates) lets you highlight a figure, table, chart or code block with its captions and footnotes, or crop just the body.
+- **0.9** — Split wide foldouts into pages from left to right and process oversized baseline JPEGs by downsampling. Tables can continue across pages even when a stamp overlaps the header or the last row.
 - **0.8** — Prepare long screenshots and PDFs with very tall pages as multipage PDFs for downstream OCR.
 - **0.7** — Assess native PDF layout confidence page by page, recover ruled tables with staggered text across columns, and preserve styles within table cells.
 - **0.6** — The Rust native core became required on all platforms, and native parsing gained support for Tagged PDF and PDF/UA.
@@ -74,7 +86,7 @@ Subsequent exports reuse the parsed result without reopening the source, and acc
 
 ## Supported formats
 
-### Inputs · 17 formats, 20 extensions
+### Inputs · 21 formats, 25 extensions
 
 | Document family | File extensions |
 | --- | --- |
@@ -83,10 +95,14 @@ Subsequent exports reuse the parsed result without reopening the source, and acc
 | Presentations | `.ppt`, `.pptx` |
 | Spreadsheets | `.xls`, `.xlsx`, `.csv`, `.tsv` |
 | OpenDocument | `.odt`, `.ods`, `.odp` |
+| Apple iWork | `.pages`, `.numbers`, `.key` |
+| LaTeX source | `.tex`, `.latex` |
 | E-books | `.epub` |
 | Web documents | `.html`, `.htm`, `.shtml` |
 | Web archives | `.mhtml`, `.mht` |
 | Open Fixed-layout Document | `.ofd` |
+
+Use modern, unencrypted single-file iWork documents and UTF-8 LaTeX sources. DocVortex converts supported math macros to portable formulas and keeps the originals in JSON. It never compiles TeX or opens referenced files. [See input limits](docs/USAGE.md#apple-iwork-and-latex-input).
 
 PDFs that need OCR raise `pdf_ocr_unsupported` during parsing; send those files to [MinerU](https://github.com/opendatalab/MinerU). `docvortex classify` offers a quick offline preflight.
 

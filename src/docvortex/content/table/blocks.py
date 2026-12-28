@@ -7,11 +7,30 @@ from typing import Any
 
 from bs4 import BeautifulSoup
 
+from ...foundation._coordinates import normalize_bbox
+from ...foundation._geometry import calculate_overlap_area_2_minbox_area_ratio
 from ...schema import BlockType
 
 from .html import _build_front_cache, _scan_rows
 from .models import MAX_HEADER_ROWS, BlockDict, CalculationBBox, TableMergeState
 from .rules import _matches_continuation_caption_prefix, is_table_continuation_text
+
+
+def _body_bbox(block: BlockDict, body_type: BlockType) -> Any:
+    """归组前直接读取主体，归组后只取对应子块，避免题注扩大表宽或印章交集。"""
+    content = block.get("content")
+    if not isinstance(content, list):
+        return block.get("bbox")
+    return next((child.get("bbox") for child in content if isinstance(child, dict) and child.get("type") == body_type), None)
+
+
+def _seal_overlaps_table(seal: BlockDict, table: BlockDict) -> bool:
+    """题注归属和续表判断共用原始浮点框，缺框或仅贴边的印章不算压表。"""
+    seal_box = normalize_bbox(_body_bbox(seal, BlockType.IMAGE_BODY))
+    table_box = normalize_bbox(_body_bbox(table, BlockType.TABLE_BODY))
+    return (
+        seal_box is not None and table_box is not None and calculate_overlap_area_2_minbox_area_ratio(seal_box, table_box) > 0
+    )
 
 
 def _bbox_for_calculation(bbox: Any) -> CalculationBBox | None:

@@ -119,22 +119,22 @@ def test_extension_is_deterministic_across_parses() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# 协议兼容：schema 2.0 不变、往返无损、老消费者忽略
+# 协议兼容：2.1 协议身份、往返无损、老消费者忽略
 # --------------------------------------------------------------------------- #
 
 
 def test_schema_identity_stays_2_0_and_roundtrip_is_lossless() -> None:
-    """协议身份保持 2.0；扩展经序列化往返后逐字节一致。"""
+    """协议身份随上游升级到 2.1（视觉组分离）；扩展经序列化往返后逐字节一致。"""
     result = _parse("demo2.pdf")
     middle = result.middle_json
-    assert middle.schema_id == "docvortex.middle" and middle.schema_version == "2.0"
+    assert middle.schema_id == "docvortex.middle" and middle.schema_version == "2.1"
     restored = MiddleJson.from_dict(json.loads(middle.to_json()))
     assert restored.extensions[TYPOGRAPHY_EXTENSION] == middle.extensions[TYPOGRAPHY_EXTENSION]
     assert restored.to_dict() == middle.to_dict()
 
 
 def test_legacy_consumers_ignore_missing_key() -> None:
-    """去掉扩展键的 2.0 文档仍可严格读取，页面结构不受影响。"""
+    """去掉扩展键的 2.1 文档仍可严格读取，页面结构不受影响。"""
     middle = _parse("demo2.pdf").middle_json
     payload = middle.to_dict()
     payload["extensions"].pop(TYPOGRAPHY_EXTENSION)
@@ -144,7 +144,7 @@ def test_legacy_consumers_ignore_missing_key() -> None:
 
 
 def test_bundle_roundtrip_retains_typography(tmp_path) -> None:
-    """bundle 2.0 往返后排版扩展原样保留。"""
+    """bundle 往返后排版扩展原样保留。"""
     result = _parse("demo2.pdf")
     bundle = tmp_path / "bundle"
     result.save_bundle(bundle)
